@@ -2037,14 +2037,6 @@ impl Render for MarkWorkspace {
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .when(!show_custom_titlebar, |d| {
-                        d.child(toolbar_btn("☰", true).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.toggle_outline(&ToggleOutline, window, cx);
-                            }),
-                        ))
-                    })
                     .child(toolbar_btn("Save", can_save).when(can_save, |d| {
                         d.on_mouse_down(
                             MouseButton::Left,
@@ -2448,7 +2440,7 @@ impl Render for MarkWorkspace {
                     window.show_window_menu(event.position);
                 })
                 .child(
-                    // Left: Brand mark + workspace Outline toggle
+                    // Left: Brand mark
                     div()
                         .flex()
                         .flex_row()
@@ -2461,30 +2453,6 @@ impl Render for MarkWorkspace {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.heading)
                                 .child("Mark"),
-                        )
-                        .child(div().w(px(1.0)).h(px(14.0)).bg(theme.border))
-                        .child(
-                            div()
-                                .id("titlebar-outline-btn")
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded(px(5.0))
-                                .text_size(px(12.5))
-                                .text_color(if self.show_outline {
-                                    theme.heading
-                                } else {
-                                    theme.muted
-                                })
-                                .when(self.show_outline, |d| d.bg(theme.surface))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_outline(&ToggleOutline, window, cx);
-                                }))
-                                .child("☰"),
                         ),
                 )
                 .child(
@@ -2668,6 +2636,7 @@ impl Render for MarkWorkspace {
                     .children(outline_sidebar)
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .h_full()
                             .bg(theme.bg)
@@ -2689,7 +2658,50 @@ impl Render for MarkWorkspace {
                             .on_scroll(cx.listener(Self::on_scroll_wheel))
                             .child(MarkdownEditorElement {
                                 workspace: cx.entity(),
-                            }),
+                            })
+                            .child(
+                                // Outline sidebar toggle anchored at top-left of the editor viewport
+                                div()
+                                    .id("viewport-outline-btn")
+                                    .absolute()
+                                    .top(px(10.0))
+                                    .left(px(10.0))
+                                    .size(px(28.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(13.0))
+                                    .text_color(if self.show_outline {
+                                        theme.heading
+                                    } else {
+                                        theme.muted
+                                    })
+                                    .bg(if self.show_outline {
+                                        theme.surface.opacity(0.9)
+                                    } else {
+                                        theme.bg.opacity(0.85)
+                                    })
+                                    .border_1()
+                                    .border_color(if self.show_outline {
+                                        theme.border
+                                    } else {
+                                        theme.divider
+                                    })
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(theme.surface_hover)
+                                            .border_color(theme.border)
+                                            .text_color(theme.heading)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_outline(&ToggleOutline, window, cx);
+                                    }))
+                                    .child("☰"),
+                            ),
                     ),
             )
             .child(status_bar);
