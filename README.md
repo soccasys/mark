@@ -98,3 +98,9 @@ mark/
 │   └── ui/                # GPUI custom editor Element, workspace View, MarkText themes, fonts
 └── tests/                 # Integration tests for history, Markdown projection, and math rendering
 ```
+
+## License
+
+Copyright (c) 2026 Socca Systems. Licensed under the [MIT License](LICENSE).
+
+Bundled fonts in `assets/fonts/` (Open Sans and JetBrains Mono) are distributed under the SIL Open Font License 1.1.
