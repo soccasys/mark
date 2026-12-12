@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
@@ -16,6 +18,9 @@ pub struct SyntaxHighlighter {
     syntax_set: SyntaxSet,
     light_theme: Theme,
     dark_theme: Theme,
+    /// Content-addressed cache keyed by `(content_hash, dark_mode)` so scrolling
+    /// and edits elsewhere in a document never re-run `syntect`.
+    cache: Mutex<HashMap<(u64, bool), Arc<Vec<Vec<HighlightSpan>>>>>,
 }
 
 static GLOBAL_HIGHLIGHTER: OnceLock<SyntaxHighlighter> = OnceLock::new();
@@ -43,16 +48,32 @@ impl SyntaxHighlighter {
             syntax_set,
             light_theme,
             dark_theme,
+            cache: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Highlights each line of a fenced code block into byte-offset color spans.
+    /// Highlights each line of a fenced code block into byte-offset color spans,
+    /// reusing cached results whenever `(lang, lines, dark_mode)` is unchanged.
     pub fn highlight_lines(
         &self,
         lang: Option<&str>,
         lines: &[String],
         dark_mode: bool,
-    ) -> Vec<Vec<HighlightSpan>> {
+    ) -> Arc<Vec<Vec<HighlightSpan>>> {
+        let mut hasher = DefaultHasher::new();
+        lang.hash(&mut hasher);
+        lines.len().hash(&mut hasher);
+        for line in lines {
+            line.hash(&mut hasher);
+        }
+        let key = (hasher.finish(), dark_mode);
+
+        if let Ok(guard) = self.cache.lock()
+            && let Some(hit) = guard.get(&key)
+        {
+            return Arc::clone(hit);
+        }
+
         let syntax = lang
             .and_then(|token| {
                 self.syntax_set
@@ -99,7 +120,15 @@ impl SyntaxHighlighter {
             }
             out.push(spans);
         }
-        out
+
+        let result = Arc::new(out);
+        if let Ok(mut guard) = self.cache.lock() {
+            if guard.len() > 512 {
+                guard.clear();
+            }
+            guard.insert(key, Arc::clone(&result));
+        }
+        result
     }
 }
 

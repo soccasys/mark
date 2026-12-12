@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::engine::{MathEngine, MathRenderOptions, RenderedMath};
@@ -28,18 +28,26 @@ impl MathCacheKey {
 
 pub type CachedMathResult = Result<Arc<RenderedMath>, String>;
 
-/// Bounded LRU-style cache for rasterized LaTeX equations.
+struct CacheEntry {
+    value: CachedMathResult,
+    last_used: u64,
+}
+
+/// Bounded true-LRU cache for rasterized LaTeX equations.
+///
+/// Capacity defaults to 4,096 entries so math-heavy technical specifications
+/// (hundreds of distinct inline & display equations) never thrash on scroll.
 pub struct MathCache {
     capacity: usize,
-    entries: HashMap<MathCacheKey, CachedMathResult>,
-    order: VecDeque<MathCacheKey>,
+    entries: HashMap<MathCacheKey, CacheEntry>,
+    clock: u64,
     hits: u64,
     misses: u64,
 }
 
 impl Default for MathCache {
     fn default() -> Self {
-        Self::new(256)
+        Self::new(4096)
     }
 }
 
@@ -48,7 +56,7 @@ impl MathCache {
         Self {
             capacity: capacity.max(1),
             entries: HashMap::new(),
-            order: VecDeque::new(),
+            clock: 0,
             hits: 0,
             misses: 0,
         }
@@ -77,10 +85,15 @@ impl MathCache {
         opts: MathRenderOptions,
     ) -> CachedMathResult {
         let key = MathCacheKey::new(latex, opts);
-        if let Some(existing) = self.entries.get(&key) {
+        self.clock = self.clock.wrapping_add(1);
+        let now = self.clock;
+
+        if let Some(existing) = self.entries.get_mut(&key) {
+            existing.last_used = now;
             self.hits += 1;
-            return existing.clone();
+            return existing.value.clone();
         }
+
         self.misses += 1;
         let rendered = engine
             .render_latex(latex, opts)
@@ -88,17 +101,27 @@ impl MathCache {
             .map_err(|e| e.to_string());
 
         if self.entries.len() >= self.capacity
-            && let Some(oldest) = self.order.pop_front()
+            && let Some(lru_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
         {
-            self.entries.remove(&oldest);
+            self.entries.remove(&lru_key);
         }
-        self.order.push_back(key.clone());
-        self.entries.insert(key, rendered.clone());
+
+        self.entries.insert(
+            key,
+            CacheEntry {
+                value: rendered.clone(),
+                last_used: now,
+            },
+        );
         rendered
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.order.clear();
+        self.clock = 0;
     }
 }

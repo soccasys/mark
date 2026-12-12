@@ -422,6 +422,10 @@ impl MarkWorkspace {
                 let delta = cb - (vp_bottom - margin);
                 *scroll = (*scroll + delta).min(max_scroll);
             }
+        } else if let Some(doc_y) = self.tabs.active().y_offset_for_byte(head) {
+            // Caret moved to an off-screen virtualized block (e.g. Find Next / Ctrl+End).
+            let scroll = &mut self.tabs.active_mut().scroll_y;
+            *scroll = (doc_y - vh * 0.35).clamp(0.0, max_scroll);
         }
     }
 
@@ -1418,6 +1422,9 @@ impl MarkWorkspace {
             let delta = bt - (vp_top + 48.0);
             let scroll = &mut self.tabs.active_mut().scroll_y;
             *scroll = (*scroll + delta).clamp(0.0, max_scroll);
+        } else if let Some(doc_y) = self.tabs.active().y_offset_for_byte(byte_offset) {
+            let scroll = &mut self.tabs.active_mut().scroll_y;
+            *scroll = (doc_y - 24.0).clamp(0.0, max_scroll);
         }
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -1627,7 +1634,7 @@ impl Render for MarkWorkspace {
             .editor
             .buffer
             .line_col_1based(active_tab.editor.selection.head);
-        let words = active_tab.editor.buffer.word_count();
+        let words = active_tab.cached_word_count;
         let chars = active_tab.editor.buffer.len_chars();
         let zoom_pct = ((self.base_font_size / 16.0) * 100.0).round() as u32;
         let outline_items = active_tab.parsed.outline.clone();

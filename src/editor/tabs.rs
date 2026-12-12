@@ -102,15 +102,28 @@ pub enum CloseTabOutcome {
     NeedsConfirmation { tab_id: u64 },
 }
 
+/// Cached per-block vertical heights enabling O(visible_blocks) viewport virtualization
+/// during scrolling on large documents.
+#[derive(Debug, Clone, Default)]
+pub struct BlockHeightCache {
+    pub buffer_version: u64,
+    pub content_width_px: u32,
+    pub font_size_tenths: u32,
+    pub dark_mode: bool,
+    pub heights: Vec<f32>,
+}
+
 /// Self-contained state for one open Markdown document tab.
 pub struct DocumentTab {
     pub id: u64,
     pub editor: EditorCore,
     pub parsed: ParsedDocument,
     parsed_version: u64,
+    pub cached_word_count: usize,
     pub scroll_y: f32,
     pub marked_range: Option<Range<usize>>,
     pub local_image_cache: HashMap<PathBuf, Option<Arc<RenderImage>>>,
+    pub block_height_cache: BlockHeightCache,
     pub disk_fingerprint: Option<DiskFingerprint>,
     pub external_change: Option<ExternalChange>,
 }
@@ -122,14 +135,17 @@ impl DocumentTab {
         editor.load_str(initial_text, file_path);
         let parsed = parse_markdown(&editor.buffer);
         let parsed_version = editor.buffer.version();
+        let cached_word_count = editor.buffer.word_count();
         Self {
             id,
             editor,
             parsed,
             parsed_version,
+            cached_word_count,
             scroll_y: 0.0,
             marked_range: None,
             local_image_cache: HashMap::new(),
+            block_height_cache: BlockHeightCache::default(),
             disk_fingerprint,
             external_change: None,
         }
@@ -140,7 +156,29 @@ impl DocumentTab {
         if self.parsed_version != ver {
             self.parsed = parse_markdown(&self.editor.buffer);
             self.parsed_version = ver;
+            self.cached_word_count = self.editor.buffer.word_count();
         }
+    }
+
+    /// Returns the estimated/measured document Y offset (in px, relative to `TOP_PADDING`)
+    /// for the block containing `byte_offset`, enabling instant Outline/Find jumps to off-screen lines.
+    pub fn y_offset_for_byte(&self, byte_offset: usize) -> Option<f32> {
+        if self.block_height_cache.heights.len() != self.parsed.blocks.len() {
+            return None;
+        }
+        let mut y = 0.0_f32;
+        for (block, &h) in self
+            .parsed
+            .blocks
+            .iter()
+            .zip(self.block_height_cache.heights.iter())
+        {
+            if byte_offset <= block.byte_range.end {
+                return Some(y);
+            }
+            y += h;
+        }
+        Some(y)
     }
 
     /// Refreshes the cached disk fingerprint after Mark itself writes to disk,

@@ -120,14 +120,24 @@ pub struct ParsedDocument {
     pub blocks: Vec<VisualBlock>,
     pub inlines: Vec<InlineSpan>,
     pub outline: Vec<OutlineItem>,
+    /// Maximum byte length of any span in `inlines`, used to bound binary-search lookback.
+    max_inline_len: usize,
 }
 
 impl ParsedDocument {
-    /// Returns inline spans that overlap `byte_range`.
+    /// Returns inline spans that overlap `byte_range` in O(log N + k) time using binary search.
     pub fn inlines_in(&self, byte_range: Range<usize>) -> Vec<&InlineSpan> {
-        self.inlines
+        if self.inlines.is_empty() || byte_range.is_empty() {
+            return Vec::new();
+        }
+        let min_start = byte_range.start.saturating_sub(self.max_inline_len);
+        let lo = self.inlines.partition_point(|s| s.range.start < min_start);
+        let hi = self
+            .inlines
+            .partition_point(|s| s.range.start < byte_range.end);
+        self.inlines[lo..hi]
             .iter()
-            .filter(|span| span.range.start < byte_range.end && span.range.end > byte_range.start)
+            .filter(|span| span.range.end > byte_range.start)
             .collect()
     }
 }
@@ -545,10 +555,17 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
         line_idx += 1;
     }
 
+    let max_inline_len = inlines
+        .iter()
+        .map(|s| s.range.len())
+        .max()
+        .unwrap_or(0);
+
     ParsedDocument {
         blocks,
         inlines,
         outline,
+        max_inline_len,
     }
 }
 

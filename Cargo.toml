@@ -26,3 +26,8 @@ open = "5"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Optimize heavy pure-Rust dependencies (typst, syntect, resvg, mermaid, gpui) even in
+# dev builds so `cargo run` feels snappy while keeping `mark` incremental rebuilds fast.
+[profile.dev.package."*"]
+opt-level = 2

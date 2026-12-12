@@ -300,8 +300,21 @@ impl DocumentBuffer {
         start_byte..end_byte
     }
 
+    /// Counts whitespace-separated words directly over Rope chunks without allocating a String.
     pub fn word_count(&self) -> usize {
-        self.text().split_whitespace().count()
+        let mut count = 0usize;
+        let mut in_word = false;
+        for chunk in self.rope.chunks() {
+            for ch in chunk.chars() {
+                if ch.is_whitespace() {
+                    in_word = false;
+                } else if !in_word {
+                    in_word = true;
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     pub fn byte_to_utf16(&self, byte_idx: usize) -> usize {

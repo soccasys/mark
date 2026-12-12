@@ -127,11 +127,12 @@ Arc<gpui::RenderImage>  ──►  UI GPU Texture Cache
 Rather than constructing hundreds of nested GPUI text-input views (which complicates cross-paragraph selection and keyboard navigation), the document canvas is a **single custom `gpui::Element` (`MarkdownEditorElement`)**:
 
 - **`request_layout`:** Claims the full flexible viewport area.
-- **`prepaint`:**
-  - Re-parses the document only if `buffer.version()` changed.
-  - Iterates over `ParsedDocument::blocks` in a centered column (`max_width = 780px`), shaping text with `window.text_system().shape_text(...)` into `Arc<WrappedLine>`s.
-  - Emits viewport-culled `PaintItem`s into three ordered z-layers (`background_items` → `text_items` → `overlay_items`) so selections, code cards, table grids, text glyphs, math images, and the caret compose cleanly.
-  - Records a `LayoutSnapshot` holding every laid-out line, caret bounds, and interactive `HitRegion`s (`Checkbox`, `FocusRange` for collapsed math/tables/images/HR, and `Link`).
+- **`prepaint` (Viewport-Virtualized):**
+  - Re-parses the document only if `buffer.version()` changed (updating `cached_word_count` directly over Rope chunks at the same time).
+  - Maintains a per-tab `BlockHeightCache` (`heights: Vec<f32>`) initialized with fast O(1) heuristic estimates and refined to exact measured heights as blocks scroll near the viewport.
+  - Skips shaping, `syntect` highlighting, and LaTeX/Mermaid rendering completely for off-screen blocks (`±240px` prefetch margin around the viewport), keeping scroll frames O(visible_blocks) instead of O(total_blocks).
+  - Emits viewport-culled `PaintItem`s into three ordered z-layers (`background_items` → `text_items` → `overlay_items`, including the vertical scrollbar pill) so selections, code cards, table grids, text glyphs, math/diagram images, and the caret compose cleanly.
+  - Records a `LayoutSnapshot` holding laid-out visible lines, caret bounds, scrollbar geometry, and interactive `HitRegion`s (`Checkbox`, `FocusRange` for collapsed math/tables/diagrams/images/HR/TOC, and `Link`).
 - **`paint`:**
   - Registers `ElementInputHandler::new(bounds, workspace)` with GPUI for native text/IME input.
   - Clips drawing to the editor viewport via `window.with_content_mask(...)`.

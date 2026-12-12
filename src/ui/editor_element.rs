@@ -394,19 +394,70 @@ impl Element for MarkdownEditorElement {
                 .and_then(|p| p.parent())
                 .map(|p| p.to_path_buf());
 
-            // Measure single NBSP width in body prose font for inline math slot reservation.
+            // Measure single NBSP width in body prose font once per frame.
             let nbsp_width = measure_nbsp_width(window, base_size, theme.text);
+            let mut heading_nbsp: [Option<f32>; 7] = [None; 7];
 
             let mut cursor_y = TOP_PADDING;
 
-            let blocks = tab.parsed.blocks.clone();
             let parsed_ref = &tab.parsed;
             let buffer = &tab.editor.buffer;
             let local_image_cache = &mut tab.local_image_cache;
+            let height_cache = &mut tab.block_height_cache;
 
-            for block in &blocks {
-                let block_focused =
-                    sel_range.start <= block.byte_range.end && sel_range.end >= block.byte_range.start;
+            // Initialize or refresh the per-block height cache whenever document, width, zoom, or theme changes.
+            let buf_ver = buffer.version();
+            let cw_px = content_width.round() as u32;
+            let fs_tenths = (base_size * 10.0).round() as u32;
+            let dark = theme.mode.is_dark();
+            if height_cache.buffer_version != buf_ver
+                || height_cache.content_width_px != cw_px
+                || height_cache.font_size_tenths != fs_tenths
+                || height_cache.dark_mode != dark
+                || height_cache.heights.len() != parsed_ref.blocks.len()
+            {
+                height_cache.buffer_version = buf_ver;
+                height_cache.content_width_px = cw_px;
+                height_cache.font_size_tenths = fs_tenths;
+                height_cache.dark_mode = dark;
+                height_cache.heights = parsed_ref
+                    .blocks
+                    .iter()
+                    .map(|b| {
+                        estimate_block_height(
+                            b,
+                            buffer,
+                            content_width,
+                            base_size,
+                            body_line_height,
+                            code_line_height,
+                            &theme,
+                        )
+                    })
+                    .collect();
+            }
+
+            // Virtualization prefetch margin above and below the viewport.
+            let cull_margin = 240.0_f32;
+
+            for (block_idx, block) in parsed_ref.blocks.iter().enumerate() {
+                let block_focused = sel_range.start <= block.byte_range.end
+                    && sel_range.end >= block.byte_range.start;
+                let est_h = height_cache.heights[block_idx];
+                let est_screen_top = viewport_top + cursor_y - scroll_y;
+                let est_screen_bottom = est_screen_top + est_h;
+
+                // Viewport virtualization fast path: skip shaping, highlighting, and math/mermaid
+                // rendering for off-screen blocks that don't hold the active cursor/selection.
+                if !block_focused
+                    && (est_screen_bottom < viewport_top - cull_margin
+                        || est_screen_top > viewport_bottom + cull_margin)
+                {
+                    cursor_y += est_h;
+                    continue;
+                }
+
+                let block_start_y = cursor_y;
 
                 match &block.kind {
                     VisualBlockKind::BlankLine => {
@@ -811,7 +862,9 @@ impl Element for MarkdownEditorElement {
 
                         let inlines = parsed_ref.inlines_in(line_range.clone());
                         let mut math_slots_rendered: HashMap<String, GpuiMathImage> = HashMap::new();
-                        let h_nbsp = measure_nbsp_width(window, font_size, theme.heading);
+                        let lvl_idx = (*level as usize).min(6);
+                        let h_nbsp = *heading_nbsp[lvl_idx]
+                            .get_or_insert_with(|| measure_nbsp_width(window, font_size, theme.heading));
 
                         let proj = project_line(
                             &line_text,
@@ -2159,6 +2212,10 @@ impl Element for MarkdownEditorElement {
                         cursor_y += 8.0;
                     }
                 }
+
+                // Store exact measured height back into the block height cache.
+                let actual_h = (cursor_y - block_start_y).max(1.0);
+                height_cache.heights[block_idx] = actual_h;
             }
 
             snapshot.total_content_height = cursor_y + BOTTOM_PADDING;
@@ -2776,7 +2833,7 @@ fn get_or_render_gpui_mermaid_result(
     let rendered = diagram_cache.get_or_render(source, opts)?;
     let gpui_img = rendered_diagram_to_gpui(&rendered)
         .ok_or_else(|| "Failed to convert Mermaid diagram bitmap".to_string())?;
-    if ui_cache.len() > 64 {
+    if ui_cache.len() > 256 {
         ui_cache.clear();
     }
     ui_cache.insert(key, gpui_img.clone());
@@ -2857,11 +2914,69 @@ fn get_or_render_gpui_math_result(
     let rendered = math_cache.get_or_render(MathEngine::global(), latex, opts)?;
     let gpui_img = rendered_math_to_gpui(&rendered)
         .ok_or_else(|| "Failed to convert math bitmap".to_string())?;
-    if ui_cache.len() > 256 {
+    if ui_cache.len() > 4096 {
         ui_cache.clear();
     }
     ui_cache.insert(key, gpui_img.clone());
     Ok(gpui_img)
+}
+
+/// Fast O(1) heuristic height estimator for off-screen virtualized blocks.
+/// Replaced automatically with exact measured height as soon as a block scrolls near the viewport.
+fn estimate_block_height(
+    block: &crate::markdown::VisualBlock,
+    buffer: &crate::editor::DocumentBuffer,
+    content_width: f32,
+    base_size: f32,
+    body_line_height: f32,
+    code_line_height: f32,
+    theme: &Theme,
+) -> f32 {
+    let avg_char_w = (base_size * 0.50).max(5.0);
+    let chars_per_line = (content_width / avg_char_w).max(20.0);
+
+    match &block.kind {
+        VisualBlockKind::BlankLine => body_line_height * 0.85,
+        VisualBlockKind::ThematicBreak => body_line_height + 20.0,
+        VisualBlockKind::TableOfContents => 160.0,
+        VisualBlockKind::Heading { level, .. } => {
+            let font_size = theme.heading_font_size(base_size, *level);
+            let lh = font_size * 1.32;
+            let top_gap = match level {
+                1 => 20.0,
+                2 => 16.0,
+                3 => 12.0,
+                _ => 8.0,
+            };
+            let bottom_gap = if *level <= 2 { 10.0 } else { 6.0 };
+            let text_bytes = block.byte_range.len() as f32;
+            let h_cpl = (content_width / (font_size * 0.54).max(6.0)).max(12.0);
+            let rows = (text_bytes / h_cpl).ceil().max(1.0);
+            top_gap + rows * lh + bottom_gap
+        }
+        VisualBlockKind::Paragraph
+        | VisualBlockKind::BlockQuote { .. }
+        | VisualBlockKind::ListItem { .. }
+        | VisualBlockKind::FootnoteDef { .. } => {
+            let text_bytes = block.byte_range.len() as f32;
+            let rows = (text_bytes / chars_per_line).ceil().max(1.0);
+            rows * body_line_height + 3.0
+        }
+        VisualBlockKind::CodeBlock { content_lines, .. } => {
+            let n = content_lines.len().max(1) as f32;
+            18.0 + 24.0 + n * code_line_height
+        }
+        VisualBlockKind::Mermaid { .. } => 240.0,
+        VisualBlockKind::DisplayMath { .. } => 76.0,
+        VisualBlockKind::Table { rows, .. } => {
+            let n = rows.len().max(2) as f32;
+            22.0 + n * (base_size * 1.45 + 16.0)
+        }
+        VisualBlockKind::ImageBlock { .. } => {
+            let _ = buffer;
+            220.0
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
