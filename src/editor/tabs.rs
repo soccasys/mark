@@ -361,7 +361,7 @@ impl TabManager {
                     .and_then(|doc_dir| path.strip_prefix(doc_dir).ok())
                     .unwrap_or(path.as_path())
                     .to_string_lossy()
-                    .to_string();
+                    .replace('\\', "/");
                 let snippet = format!("![{alt}]({target_url})\n");
                 let active = self.active_mut();
                 active.editor.insert_text(&snippet);

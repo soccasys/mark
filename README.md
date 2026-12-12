@@ -24,7 +24,9 @@ Designed to feel clean and typographically polished like MarkText—without Elec
 ### Prerequisites
 
 - Rust toolchain (`rustc >= 1.92`, `cargo`)
-- On Linux: standard Vulkan / Wayland or X11 / FreeType development libraries (used by GPUI)
+- **Linux:** Wayland + Vulkan + FreeType libraries (GPUI loads `libfontconfig.so.1` via `RUST_FONTCONFIG_DLOPEN=1` in `.cargo/config.toml`)
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`, for Metal)
+- **Windows:** Visual Studio C++ Build Tools / Windows 10+ SDK (`x86_64-pc-windows-msvc`, for Direct3D 11)
 
 ### Build & Run
 

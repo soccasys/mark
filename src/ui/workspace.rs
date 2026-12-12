@@ -138,6 +138,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-backspace", DeleteWordBackward, None),
         KeyBinding::new("alt-backspace", DeleteWordBackward, None),
         KeyBinding::new("ctrl-delete", DeleteWordForward, None),
+        KeyBinding::new("alt-delete", DeleteWordForward, None),
         KeyBinding::new("enter", Enter, None),
         KeyBinding::new("tab", Tab, None),
         KeyBinding::new("shift-tab", ShiftTab, None),
@@ -157,10 +158,24 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-right", WordRight, None),
         KeyBinding::new("ctrl-shift-left", SelectWordLeft, None),
         KeyBinding::new("ctrl-shift-right", SelectWordRight, None),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, None),
+        KeyBinding::new("alt-shift-right", SelectWordRight, None),
         KeyBinding::new("home", Home, None),
         KeyBinding::new("end", End, None),
         KeyBinding::new("shift-home", SelectHome, None),
         KeyBinding::new("shift-end", SelectEnd, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-left", Home, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-right", End, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-shift-left", SelectHome, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-shift-right", SelectEnd, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-up", DocStart, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-down", DocEnd, None),
         KeyBinding::new(primary!("home"), DocStart, None),
         KeyBinding::new(primary!("end"), DocEnd, None),
         KeyBinding::new("pageup", PageUp, None),
@@ -1552,6 +1567,9 @@ impl Render for MarkWorkspace {
         let title = active_tab.editor.display_title();
         window.set_window_title(&format!("{title} — Mark"));
         let decorations = window.window_decorations();
+        let show_custom_titlebar = cfg!(target_os = "macos")
+            || cfg!(target_os = "windows")
+            || matches!(decorations, Decorations::Client { .. });
         let controls = window.window_controls();
         let is_maximized = window.is_maximized();
         let can_save = active_tab.editor.is_dirty();
@@ -1964,7 +1982,7 @@ impl Render for MarkWorkspace {
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .when(matches!(decorations, Decorations::Server), |d| {
+                    .when(!show_custom_titlebar, |d| {
                         d.child(toolbar_btn("☰", true).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
@@ -2071,7 +2089,7 @@ impl Render for MarkWorkspace {
                         MouseButton::Left,
                         cx.listener(|this, _, w, cx| this.toggle_find(&ToggleFind, w, cx)),
                     ))
-                    .when(matches!(decorations, Decorations::Server), |d| {
+                    .when(!show_custom_titlebar, |d| {
                         d.child(
                             toolbar_btn(
                                 if self.theme_mode.is_dark() {
@@ -2323,9 +2341,12 @@ impl Render for MarkWorkspace {
                 "{status_hint}   ·   {zoom_pct}%   ·   Markdown + LaTeX"
             ));
 
-        // Native-feeling client-side Titlebar (with drag-to-move, double-click maximize,
-        // right-click window menu, and Minimize / Maximize / Close buttons).
-        let titlebar = matches!(decorations, Decorations::Client { .. }).then(|| {
+        // Native-feeling Titlebar:
+        // - Linux (Wayland CSD): custom drag bar + right-side Min/Max/Close
+        // - Windows: custom drag bar + right-side Min/Max/Close (with Windows 11 Snap Layout areas)
+        // - macOS: transparent titlebar padded on the left (~78px) for native traffic lights
+        let titlebar = show_custom_titlebar.then(|| {
+            let is_macos = cfg!(target_os = "macos");
             let max_glyph = if is_maximized { "❐" } else { "□" };
             let win_btn = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
                 div()
@@ -2350,8 +2371,8 @@ impl Render for MarkWorkspace {
                 .id("window-titlebar")
                 .h(px(34.0))
                 .w_full()
-                .pl_3()
-                .pr_1p5()
+                .pl(if is_macos { px(78.0) } else { px(12.0) })
+                .pr(if is_macos { px(12.0) } else { px(6.0) })
                 .bg(theme.chrome_bg)
                 .border_b_1()
                 .border_color(theme.divider)
@@ -2363,7 +2384,7 @@ impl Render for MarkWorkspace {
                 .on_mouse_down(MouseButton::Left, |event, window, _cx| {
                     if event.click_count >= 2 {
                         window.zoom_window();
-                    } else {
+                    } else if !cfg!(target_os = "macos") {
                         window.start_window_move();
                     }
                 })
@@ -2411,7 +2432,7 @@ impl Render for MarkWorkspace {
                         ),
                 )
                 .child(
-                    // Right: Workspace theme toggle + divider + Min / Max / Close controls
+                    // Right: Workspace theme toggle (+ Min/Max/Close on non-macOS platforms)
                     div()
                         .flex()
                         .flex_row()
@@ -2439,32 +2460,38 @@ impl Render for MarkWorkspace {
                                     "☾ Dark"
                                 }),
                         )
-                        .child(div().w(px(1.0)).h(px(14.0)).mx_1().bg(theme.border))
-                        .when(controls.minimize, |d| {
-                            d.child(
-                                win_btn("win-min", "─", WindowControlArea::Min)
-                                    .hover(move |s| s.bg(theme.surface_hover).text_color(theme.text))
-                                    .on_click(|_, window, _| {
-                                        window.minimize_window();
-                                    }),
-                            )
-                        })
-                        .when(controls.maximize, |d| {
-                            d.child(
-                                win_btn("win-max", max_glyph, WindowControlArea::Max)
-                                    .hover(move |s| s.bg(theme.surface_hover).text_color(theme.text))
-                                    .on_click(|_, window, _| {
-                                        window.zoom_window();
-                                    }),
-                            )
-                        })
-                        .child(
-                            win_btn("win-close", "✕", WindowControlArea::Close)
-                                .hover(|s| s.bg(rgb(0xe11d48)).text_color(white()))
-                                .on_click(|_, window, _| {
-                                    window.remove_window();
-                                }),
-                        ),
+                        .when(!is_macos, |d| {
+                            d.child(div().w(px(1.0)).h(px(14.0)).mx_1().bg(theme.border))
+                                .when(controls.minimize, |d| {
+                                    d.child(
+                                        win_btn("win-min", "─", WindowControlArea::Min)
+                                            .hover(move |s| {
+                                                s.bg(theme.surface_hover).text_color(theme.text)
+                                            })
+                                            .on_click(|_, window, _| {
+                                                window.minimize_window();
+                                            }),
+                                    )
+                                })
+                                .when(controls.maximize, |d| {
+                                    d.child(
+                                        win_btn("win-max", max_glyph, WindowControlArea::Max)
+                                            .hover(move |s| {
+                                                s.bg(theme.surface_hover).text_color(theme.text)
+                                            })
+                                            .on_click(|_, window, _| {
+                                                window.zoom_window();
+                                            }),
+                                    )
+                                })
+                                .child(
+                                    win_btn("win-close", "✕", WindowControlArea::Close)
+                                        .hover(|s| s.bg(rgb(0xe11d48)).text_color(white()))
+                                        .on_click(|_, window, _| {
+                                            window.remove_window();
+                                        }),
+                                )
+                        }),
                 )
         });
 

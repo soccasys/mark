@@ -1,8 +1,12 @@
 use std::path::PathBuf;
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use gpui::WindowDecorations;
+#[cfg(target_os = "macos")]
+use gpui::point;
 use gpui::{
-    App, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
-    WindowOptions, prelude::*, px, size,
+    App, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    prelude::*, px, size,
 };
 use gpui_platform::application;
 use mark::export::{PdfExportOptions, export_markdown_to_pdf_file};
@@ -118,16 +122,32 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1160.0), px(780.0)), cx);
         let docs = initial_docs.clone();
 
+        #[cfg(target_os = "macos")]
+        let (window_decorations, window_background, traffic_light_position) = (
+            None,
+            WindowBackgroundAppearance::Opaque,
+            Some(point(px(12.0), px(10.0))),
+        );
+        #[cfg(target_os = "windows")]
+        let (window_decorations, window_background, traffic_light_position) =
+            (None, WindowBackgroundAppearance::Opaque, None);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let (window_decorations, window_background, traffic_light_position) = (
+            Some(WindowDecorations::Client),
+            WindowBackgroundAppearance::Transparent,
+            None,
+        );
+
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Mark".into()),
                     appears_transparent: true,
-                    ..Default::default()
+                    traffic_light_position,
                 }),
-                window_decorations: Some(WindowDecorations::Client),
-                window_background: WindowBackgroundAppearance::Transparent,
+                window_decorations,
+                window_background,
                 ..Default::default()
             },
             move |window, cx| cx.new(|cx| MarkWorkspace::from_documents(docs.clone(), window, cx)),
