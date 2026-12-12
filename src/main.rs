@@ -1,0 +1,122 @@
+use std::path::PathBuf;
+
+use gpui::{
+    App, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowOptions, prelude::*, px, size,
+};
+use gpui_platform::application;
+use mark::export::{PdfExportOptions, export_markdown_to_pdf_file};
+use mark::ui::workspace::Quit;
+use mark::ui::{MarkWorkspace, bind_keys, load_bundled_fonts};
+
+const WELCOME_MARKDOWN: &str = include_str!("../samples/welcome.md");
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+
+    // Headless CLI mode: `mark --export-pdf <input.md> [output.pdf]`
+    if args.get(1).map(|s| s.as_str()) == Some("--export-pdf") {
+        let Some(input_arg) = args.get(2) else {
+            eprintln!("Usage: mark --export-pdf <input.md> [output.pdf]");
+            std::process::exit(2);
+        };
+        let input_path = PathBuf::from(input_arg);
+        let output_path = args
+            .get(3)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| input_path.with_extension("pdf"));
+
+        let markdown = match std::fs::read_to_string(&input_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Failed to read {}: {e}", input_path.display());
+                std::process::exit(1);
+            }
+        };
+
+        let opts = PdfExportOptions {
+            title: input_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string()),
+            base_dir: input_path.parent().map(|p| p.to_path_buf()),
+            ..Default::default()
+        };
+
+        match export_markdown_to_pdf_file(&markdown, &output_path, &opts) {
+            Ok(bytes) => {
+                println!(
+                    "Exported {} ({:.1} KB)",
+                    output_path.display(),
+                    bytes as f64 / 1024.0
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("PDF export failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let cli_paths: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();
+    let initial_docs: Vec<(String, Option<PathBuf>)> = if cli_paths.is_empty() {
+        vec![(WELCOME_MARKDOWN.to_string(), None)]
+    } else {
+        cli_paths
+            .into_iter()
+            .map(|path| {
+                let content = std::fs::read_to_string(&path).unwrap_or_default();
+                (content, Some(path))
+            })
+            .collect()
+    };
+
+    application().run(move |cx: &mut App| {
+        load_bundled_fonts(cx);
+        bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_window_closed(|cx, _window_id| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let bounds = Bounds::centered(None, size(px(1160.0), px(780.0)), cx);
+        let docs = initial_docs.clone();
+
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Mark".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                window_decorations: Some(WindowDecorations::Client),
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|cx| MarkWorkspace::from_documents(docs.clone(), cx)),
+        );
+
+        cx.spawn(async move |cx| match opening.await {
+            Ok(window) => {
+                cx.update(|cx| {
+                    if let Err(err) = window.update(cx, |view, window, cx| {
+                        window.focus(&view.focus_handle, cx);
+                        cx.activate(true);
+                    }) {
+                        eprintln!("mark: failed to focus window: {err:#}");
+                    }
+                });
+            }
+            Err(err) => {
+                eprintln!("mark: failed to open window: {err:#}");
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}

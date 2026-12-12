@@ -1,0 +1,186 @@
+# Architecture (How)
+
+## 1. High-Level Layered Architecture
+
+Mark is structured into four strictly layered modules so that all core logic—text editing, undo/redo, Markdown parsing, syntax projection, and LaTeX typesetting—is completely independent of GPUI and directly unit-testable without a display server or GPU.
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│                         UI Layer (src/ui/)                           │
+│  MarkWorkspace (GPUI View + EntityInputHandler + Keybindings + Chrome)│
+│  MarkdownEditorElement (Custom GPUI Element: Layout, Paint, HitTest) │
+│  Theme (Light/Dark MarkText Palettes)  ·  Fonts (Bundled Open Sans)  │
+└───────────────────┬─────────────────────┬────────────────────────────┘
+                    │                     │
+      ┌─────────────▼─────────────┐  ┌────▼──────────────────────────┐
+      │   Markdown Layer          │  │   Math Layer (src/math/)      │
+      │   (src/markdown/)         │  │                               │
+      │  • parser.rs              │  │  • engine.rs                  │
+      │    pulldown-cmark ->      │  │    LaTeX -> mitex -> Typst -> │
+      │    zero-gap VisualBlocks  │  │    typst-render -> RGBA       │
+      │  • projection.rs          │  │  • cache.rs                   │
+      │    contextual syntax      │  │    Bounded LRU MathCache      │
+      │    hiding & byte mapping  │  └───────────────────────────────┘
+      │  • highlight.rs           │
+      │    syntect code colors    │
+      └─────────────┬─────────────┘
+                    │
+      ┌─────────────▼────────────────────────────────────────────────┐
+      │                Editor Core (src/editor/)                     │
+      │  • buffer.rs    DocumentBuffer (ropey::Rope, UTF-8/UTF-16)   │
+      │  • selection.rs Selection (anchor, head)                     │
+      │  • history.rs   Transaction Undo/Redo + Coalescing + Dirty   │
+      │  • commands.rs  EditorCore (typing, formatting, smart Enter, │
+      │                 find/replace, file I/O)                      │
+      └──────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 2. Editor Core (`src/editor/`)
+
+### 2.1 Rope-Backed Plain-Text Buffer (`buffer.rs`)
+- Wraps `ropey::Rope` with line endings normalized to `\n` on load and insertion.
+- Uses **UTF-8 byte offsets** as the canonical coordinate space across the entire engine (matching Rust `&str` slices and `pulldown-cmark` byte ranges).
+- Provides `clamp_to_char_boundary`, Unicode grapheme boundaries (`unicode-segmentation`), word boundaries, and UTF-16 conversion helpers required by GPUI's `EntityInputHandler`.
+- Exposes a monotonically incrementing `version: u64` so higher layers know immediately when re-parsing is required.
+
+### 2.2 Transaction-Based Undo/Redo (`history.rs`)
+Every buffer mutation passes through `EditorCore::apply_edits_at(...)`, which records a `Transaction`:
+
+- `edits: Vec<TextEdit>` — each `TextEdit` captures `{ range, old_text, new_text }`.
+- `selection_before` and `selection_after` — exact caret/selection restored on undo/redo.
+- `kind: EditKind` & `timestamp: Instant` — drives time-window coalescing (`450ms` default):
+  - Contiguous single-character `InsertChar` edits merge into one transaction.
+  - Contiguous single-character `DeleteBackward` edits (holding Backspace) merge into one transaction.
+  - `InsertWhitespace`, `Formatting`, `Paste`, cursor movement, and `mark_saved()` break coalescing.
+- `revision_before` / `revision_after` vs `saved_revision` — enables exact dirty-state tracking (`is_dirty() == (current_revision != saved_revision)`), even when undoing back to a previously saved state.
+
+Undo replays `edits` in reverse (`range.start..(range.start + new_text.len())` replaced with `old_text`); Redo replays `edits` forward.
+
+---
+
+## 3. Markdown Parsing & Live-Preview Projection (`src/markdown/`)
+
+### 3.1 Zero-Gap Block Partitioning (`parser.rs`)
+`parse_markdown(buffer)` runs `pulldown-cmark` (`ENABLE_TABLES | ENABLE_FOOTNOTES | ENABLE_STRIKETHROUGH | ENABLE_TASKLISTS | ENABLE_MATH`) with `into_offset_iter()` to collect:
+1. All `InlineSpan`s (`Bold`, `Italic`, `Strikethrough`, `Code`, `Link`, `Image`, `InlineMath`, `FootnoteRef`) with both `range` (full syntax including delimiters) and `content_range` (inner text).
+2. Multi-line rich blocks (`CodeBlock`, `DisplayMath`, `Table`).
+3. Document headings (`OutlineItem`) for the Outline sidebar.
+
+A single pass over logical lines `0..buffer.line_count()` then partitions **every line in the buffer** into a contiguous `Vec<VisualBlock>` with zero gaps or overlaps. This guarantees that blank lines, half-typed fences, and incomplete math blocks remain cleanly navigable and editable at all times.
+
+### 3.2 Contextual Reveal & Coordinate Projection (`projection.rs`)
+For any editable line, `project_line(...)` builds a `ProjectedLine` given the active `Selection`:
+
+- **Syntax hiding:** If `active_selection` does **not** touch an inline span's byte range (`sel.start > span.end || sel.end < span.start`), the span's delimiter bytes (`**`, `*`, `~~`, `` ` ``, `[`, `](url)`) are marked invisible and omitted from `display_text`.
+- **Contextual reveal:** If the cursor or selection touches or enters the span, its delimiters remain visible with `InlineStyle::syntax_marker = true` (styled in muted monospace).
+- **Bidirectional offset maps:** `ProjectedLine` builds two exact byte lookup tables:
+  - `display_to_buf: Vec<usize>` (`0..=display_text.len()`) — maps mouse clicks / `WrappedLine` indices back to valid UTF-8 buffer byte offsets.
+  - `buf_to_display: Vec<usize>` (`0..=buffer_range.len()`) — maps buffer caret, selection, and find-match offsets into visual `WrappedLine` coordinates.
+
+### 3.3 Inline Math Slot Reservation
+To render inline LaTeX equations (`$e^{i\pi}+1=0$`) seamlessly inside GPUI's native word-wrapped `WrappedLine` without breaking wrapping or selection:
+1. When the cursor is outside `$...$`, the UI renders (or looks up in cache) the equation's logical width `W`.
+2. It reserves `N = ceil((W + 4px) / nbsp_width)` **non-breaking spaces** (`\u{00A0}`) in `display_text`. Because NBSP is non-breaking, GPUI never splits an inline equation across wrapped lines.
+3. During `paint`, GPUI queries `WrappedLine::position_for_index` at the slot start/end and paints the crisp Typst `RenderImage` centered in that slot.
+4. Clicking anywhere on the painted equation maps via `display_to_buffer` directly into `$...$`, immediately revealing the LaTeX source for editing.
+
+### 3.4 Code Syntax Highlighting (`highlight.rs`)
+`SyntaxHighlighter::global()` lazily initializes `syntect`'s default syntax & theme sets (`InspiredGitHub` for Light mode, `base16-ocean.dark` for Dark mode) and produces byte-offset RGBA spans for each line inside a fenced code block.
+
+---
+
+## 4. Pure-Rust LaTeX Math Pipeline (`src/math/`)
+
+```text
+LaTeX string
+   │  mitex::convert_math()
+   ▼
+Typst math source
+   │  Wrapped with #set page(width: auto, height: auto, fill: none)
+   │  + #set text(size, fill) + MITEX_TYPST_PRELUDE
+   ▼
+typst::compile::<PagedDocument>()  (using bundled typst-assets fonts)
+   │
+   ▼
+typst_render::render(page, pixel_per_pt = (4/3) * scale_factor)
+   │  tiny-skia Pixmap (premultiplied RGBA)
+   ▼
+RenderedMath  ──►  MathCache (bounded LRU)
+   │  gpui::swap_rgba_pa_to_bgra()
+   ▼
+Arc<gpui::RenderImage>  ──►  UI GPU Texture Cache
+```
+
+### Key Details
+- **One-time asset initialization:** `MathEngine::global()` loads all fonts from `typst-assets` (including New Computer Modern Math) and `typst::Library::default()` once and shares them via `Arc<LazyHash<...>>`. Each render creates only a tiny `EphemeralMathWorld` holding the single equation `Source`.
+- **MiTeX Typst Prelude:** Defines the helper functions emitted by `mitex` (`mitexsqrt`, `mitexmathbf`, `mitexcal`, `mitexfrak`, `textmath`, `pmatrix`, `bmatrix`, `cases`, `aligned`, `binom`, `zws`, etc.) after `#set page`/`#set text` so Typst's built-in `text` element is never shadowed in set rules.
+- **HiDPI & Color:** Rasterizes directly at `(4/3) * window.scale_factor()` using the active theme's foreground RGB color so equations look razor-sharp in both Light and Dark themes.
+- **Caching:** `MathCache` caches results (both `Ok(Arc<RenderedMath>)` and `Err(String)`) by `(latex, display_mode, font_size_tenths, color_rgb, scale_hundredths)` with bounded LRU eviction so scrolling and typing elsewhere never re-invoke Typst.
+
+---
+
+## 5. GPUI UI Layer (`src/ui/`)
+
+### 5.1 Custom Editor Element (`editor_element.rs`)
+Rather than constructing hundreds of nested GPUI text-input views (which complicates cross-paragraph selection and keyboard navigation), the document canvas is a **single custom `gpui::Element` (`MarkdownEditorElement`)**:
+
+- **`request_layout`:** Claims the full flexible viewport area.
+- **`prepaint`:**
+  - Re-parses the document only if `buffer.version()` changed.
+  - Iterates over `ParsedDocument::blocks` in a centered column (`max_width = 780px`), shaping text with `window.text_system().shape_text(...)` into `Arc<WrappedLine>`s.
+  - Emits viewport-culled `PaintItem`s into three ordered z-layers (`background_items` → `text_items` → `overlay_items`) so selections, code cards, table grids, text glyphs, math images, and the caret compose cleanly.
+  - Records a `LayoutSnapshot` holding every laid-out line, caret bounds, and interactive `HitRegion`s (`Checkbox`, `FocusRange` for collapsed math/tables/images/HR, and `Link`).
+- **`paint`:**
+  - Registers `ElementInputHandler::new(bounds, workspace)` with GPUI for native text/IME input.
+  - Clips drawing to the editor viewport via `window.with_content_mask(...)`.
+  - Stores the fresh `LayoutSnapshot` back onto `MarkWorkspace` and clamps `scroll_y`.
+
+### 5.2 Workspace View & Multi-Document Tabs (`workspace.rs`, `src/editor/tabs.rs`)
+`MarkWorkspace` owns a `TabManager` (holding one `DocumentTab` per open document, each with its own `EditorCore`, `ParsedDocument`, scroll offset, IME marked range, and local image cache), plus shared `MathCache`, GPU image caches, theme, zoom, find bar, and outline sidebar:
+- Implements `gpui::EntityInputHandler` for native typing, dead keys, and IME composition.
+- Binds all keyboard actions via `gpui::actions!` and `KeyBinding` using `cmd-*` on macOS and `ctrl-*` on Linux/Windows (`default_key_bindings()`).
+- Uses GPUI's built-in `cx.prompt_for_paths` and `cx.prompt_for_new_path` for native file dialogs.
+- Embeds static **Open Sans** and **JetBrains Mono** TTFs in `assets/fonts/` via `include_bytes!` (`fonts.rs`), registered at startup with `cx.text_system().add_fonts(...)`.
+
+---
+
+## 6. Typst PDF Export Pipeline (`src/export/pdf.rs`)
+
+Because Mark already bundles `typst`, `typst-layout`, `typst-assets`, `mitex`, and Open Sans / JetBrains Mono TTFs, adding `typst-pdf` enables full native vector PDF export with zero external dependencies:
+
+```text
+Markdown + LaTeX
+   │  pulldown-cmark (two-pass: footnotes + full AST walk)
+   │  + mitex::convert_math() for $...$ and $$...$$
+   ▼
+Standalone Typst Document (MarkText-styled A4 template + MITEX_TYPST_PRELUDE)
+   │  typst::compile::<PagedDocument>()
+   │  (PdfExportWorld: bundled Open Sans + JetBrains Mono + typst-assets + local images)
+   ▼
+typst_pdf::pdf()  ──►  Tagged, searchable, vector PDF 1.7 bytes
+```
+
+- **UI responsiveness:** Triggering `ExportPdf` (`Ctrl+Shift+E` or the toolbar `PDF` button) opens a native Save dialog and executes Typst compilation + PDF encoding on GPUI's `background_executor()`.
+- **Resilience:** If a full-document compile fails due to half-finished or invalid LaTeX math, the exporter automatically retries with per-equation validation, degrading only broken equations into styled inline red error boxes rather than aborting the PDF.
+- **Headless CLI:** `mark --export-pdf <input.md> [output.pdf]` invokes the same pure-Rust pipeline without opening a GUI window.
+
+---
+
+## 7. Pure-Rust Mermaid Diagram Pipeline (`src/diagram/mermaid.rs`)
+
+````text
+```mermaid source```
+   │  mermaid_rs_renderer::render_with_options()
+   │  (MarkText Light / Dark palette, Open Sans labels)
+   ▼
+Vector SVG string  ──────────────────────────► Typst PDF export (`#std.align(center, image("assets/mermaid_N.svg"))`)
+   │  resvg::usvg::Tree (pre-loaded with bundled Open Sans & JetBrains Mono)
+   │  + resvg::render() at window.scale_factor()
+   ▼
+RenderedDiagram  ──►  MermaidCache (bounded LRU)  ──►  GPUI RenderImage
+````
+
+- Unfocused Mermaid blocks render centered inside a subtle bordered card; clicking anywhere focuses the source lines and opens a live side-by-side preview card (matching Display Math).
+- Invalid/in-progress Mermaid syntax displays a non-crashing inline error banner inside the preview area and degrades cleanly to a raw code block during PDF export.

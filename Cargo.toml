@@ -1,0 +1,28 @@
+[package]
+name = "mark"
+version = "0.1.0"
+edition = "2024"
+description = "A fast, minimalist WYSIWYG Markdown and LaTeX editor built in Rust with GPUI"
+license = "MIT"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "font-kit"] }
+ropey = "1.6.1"
+pulldown-cmark = "0.13.6"
+mitex = "0.2.4"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+resvg = "0.47"
+typst = "0.15.1"
+typst-layout = "0.15.1"
+typst-pdf = "0.15.1"
+typst-render = "0.15.1"
+typst-assets = { version = "0.15.1", features = ["fonts"] }
+syntect = { version = "5.2", default-features = false, features = ["default-fancy"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+smallvec = "1.13"
+unicode-segmentation = "1.12"
+open = "5"
+
+[dev-dependencies]
+tempfile = "3"

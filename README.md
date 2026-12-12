@@ -1,0 +1,97 @@
+# Mark
+
+**Mark** is a fast, minimalist, GPU-accelerated WYSIWYG Markdown and LaTeX editor built in Rust with [GPUI](https://gpui.rs), `pulldown-cmark`, and pure-Rust LaTeX typesetting powered by **MiTeX + Typst**.
+
+Designed to feel clean and typographically polished like MarkText—without Electron, Chromium, or external TeX installations.
+
+## Highlights
+
+- **Source-Truth Live Preview (WYSIWYG):** Your `.md` file is always the exact plain-text source of truth. Formatting syntax (`**`, `*`, `## `, `` ` ``, `[label](url)`, `$...$`) hides smoothly when you are reading and reveals automatically when your cursor enters the span.
+- **Full CommonMark + GFM Support:** Headings (H1–H6), bold/italic/strikethrough, inline code, syntax-highlighted fenced code blocks (`syntect`), blockquotes, nested bullet/ordered lists, interactive clickable task checkboxes (`- [ ]` / `- [x]`), GFM tables with column alignments and live preview, horizontal rules, footnotes, and local image previews.
+- **Pure-Rust LaTeX Math (`mitex` + `typst`):**
+  - Inline math (`$e^{i\pi} + 1 = 0$`) renders crisply inside prose with New Computer Modern Math.
+  - Display math (`$$...$$`) renders centered at native HiDPI resolution, opening a live side-by-side LaTeX source editor + preview card when focused.
+  - Zero external binaries (`pdflatex`, MathJax, KaTeX, or WebView are not required).
+- **Full Transaction-Based Undo/Redo:** Time-window coalesced typing/backspacing, exact cursor and selection restoration, and revision-accurate dirty-state tracking across every edit (including checkbox toggles, formatting shortcuts, find/replace, and math edits).
+- **Pure-Rust Mermaid Diagrams (`mermaid-rs-renderer` + `resvg`):** Fenced ```` ```mermaid ```` blocks (flowcharts, sequence, state, class, ER, Gantt, pie, mindmap, gitGraph, and more) render natively at HiDPI resolution in both Light and Dark themes, open a live source + preview card when focused, and embed as crisp vector SVGs when exporting to PDF.
+- **Native Vector PDF Export (`typst-pdf`):** Export any Markdown + LaTeX document directly to a crisp, searchable, tagged A4 PDF using the exact same bundled Open Sans, JetBrains Mono, and New Computer Modern Math fonts—via the toolbar `PDF` button, `Ctrl+Shift+E`, or headless CLI (`mark --export-pdf`).
+- **MarkText-Inspired Typography & Themes:** Bundled **Open Sans** (Regular, Italic, SemiBold, Bold) and **JetBrains Mono**, centered reading measure (`780px`), generous line rhythm (`1.65x`), Light ("Paper") and Dark ("Graphite") themes, zoom controls, and an interactive Outline sidebar.
+
+## Quick Start
+
+### Prerequisites
+
+- Rust toolchain (`rustc >= 1.92`, `cargo`)
+- On Linux: standard Vulkan / Wayland or X11 / FreeType development libraries (used by GPUI)
+
+### Build & Run
+
+```bash
+# Launch with the built-in showcase document (samples/welcome.md)
+cargo run
+
+# Open one or more Markdown files in tabs
+cargo run -- path/to/notes.md path/to/paper.md
+
+# Export a Markdown + LaTeX file directly to PDF from the command line
+cargo run -- --export-pdf samples/welcome.md welcome.pdf
+
+# Build an optimized release binary
+cargo build --release
+```
+
+### Run Tests
+
+```bash
+cargo test
+```
+
+## Keyboard Shortcuts
+
+Use `Ctrl` on Linux/Windows and `Cmd` on macOS:
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`) | Undo / Redo |
+| `Ctrl+N` / `Ctrl+T` / `Ctrl+W` | New Tab / Close Tab (prompts if unsaved) |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / Previous Tab |
+| `Alt+1` … `Alt+9` | Switch directly to Tab 1–9 |
+| `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | Open File(s) / Save / Save As |
+| `Ctrl+Shift+E` | Export to PDF (via Typst) |
+| `Ctrl+B` / `Ctrl+I` / `Ctrl+Shift+X` | Toggle **Bold** / *Italic* / ~~Strikethrough~~ |
+| `` Ctrl+` `` / `Ctrl+K` | Toggle Inline Code / Insert Link |
+| `Ctrl+M` / `Ctrl+Shift+M` | Toggle Inline Math (`$...$`) / Insert Display Math (`$$...$$`) |
+| `Ctrl+Shift+K` / `Ctrl+Shift+G` / `Ctrl+Shift+T` | Insert Code Block / Mermaid Diagram / GFM Table |
+| `Ctrl+1` … `Ctrl+6` / `Ctrl+0` | Heading Levels 1–6 / Paragraph |
+| `Ctrl+Shift+Q` | Toggle Blockquote |
+| `Ctrl+Shift+U` / `Ctrl+Shift+L` / `Ctrl+Shift+C` | Bullet / Ordered / Task List |
+| `Tab` / `Shift+Tab` | Indent / Outdent |
+| `Ctrl+F` / `F3` / `Shift+F3` / `Esc` | Find / Next / Previous / Close Find |
+| `Ctrl+\` | Toggle Outline Sidebar |
+| `Ctrl+Shift+D` | Toggle Light / Dark Theme |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` | Zoom In / Zoom Out / Reset Zoom |
+| `Ctrl+Click` | Open link in default browser |
+
+## Documentation
+
+- [`SPECIFICATION.md`](SPECIFICATION.md) — Product goals, rationale, functional & non-functional requirements, and scope.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — Internal design, data structures, Markdown projection, MiTeX + Typst math pipeline, and GPUI rendering architecture.
+- [`TESTING.md`](TESTING.md) — Test strategy, automated suites, verified invariants, and manual QA plan.
+
+## Project Layout
+
+```text
+mark/
+├── assets/fonts/          # Bundled Open Sans & JetBrains Mono TTFs (OFL-1.1)
+├── samples/welcome.md     # Built-in Markdown + LaTeX showcase document
+├── src/
+│   ├── main.rs            # Application bootstrap, font registration, window setup
+│   ├── lib.rs             # Library root
+│   ├── diagram/           # Pure-Rust Mermaid -> SVG -> HiDPI RGBA renderer & LRU cache
+│   ├── editor/            # Rope buffer, selection, transaction undo/redo, tabs, editing commands
+│   ├── export/            # Pure-Rust Markdown + LaTeX -> Typst -> PDF exporter
+│   ├── markdown/          # pulldown-cmark parser, contextual-reveal projection, syntect highlighting
+│   ├── math/              # MiTeX + Typst pure-Rust math rasterizer and LRU cache
+│   └── ui/                # GPUI custom editor Element, workspace View, MarkText themes, fonts
+└── tests/                 # Integration tests for history, Markdown projection, and math rendering
+```

@@ -1,0 +1,865 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use typst::diag::{FileError, FileResult};
+use typst::foundations::{Bytes, Datetime, Duration, Smart};
+use typst::syntax::{FileId, Source};
+use typst::text::{Font, FontBook};
+use typst::utils::LazyHash;
+use typst::{Library, LibraryExt, World};
+use typst_layout::PagedDocument;
+use typst_pdf::PdfOptions;
+
+use crate::diagram::render_mermaid_to_svg;
+use crate::math::engine::{MITEX_TYPST_PRELUDE, MathEngine, MathRenderOptions};
+use crate::ui::fonts::BUNDLED_FONT_BYTES;
+
+#[derive(Debug, Clone)]
+pub struct PdfExportOptions {
+    /// Document title written into PDF metadata.
+    pub title: Option<String>,
+    /// Base directory used to resolve relative image paths (`![alt](img.png)`).
+    pub base_dir: Option<PathBuf>,
+    /// Paper size name in Typst (`"a4"`, `"us-letter"`, etc.).
+    pub paper: String,
+    /// Body font size in typographic points (default `10.5`).
+    pub font_size_pt: f32,
+}
+
+impl Default for PdfExportOptions {
+    fn default() -> Self {
+        Self {
+            title: None,
+            base_dir: None,
+            paper: "a4".to_string(),
+            font_size_pt: 10.5,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum PdfExportError {
+    TypstCompile(String),
+    PdfEncode(String),
+    Io(String),
+}
+
+impl fmt::Display for PdfExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TypstCompile(msg) => write!(f, "Typst compilation error: {msg}"),
+            Self::PdfEncode(msg) => write!(f, "PDF generation error: {msg}"),
+            Self::Io(msg) => write!(f, "File I/O error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PdfExportError {}
+
+/// Shared font book and Typst standard library combining Mark's bundled
+/// Open Sans + JetBrains Mono fonts with `typst-assets` (New Computer Modern Math, etc.).
+struct PdfFontAssets {
+    library: Arc<LazyHash<Library>>,
+    book: Arc<LazyHash<FontBook>>,
+    fonts: Arc<Vec<Font>>,
+}
+
+static PDF_ASSETS: OnceLock<PdfFontAssets> = OnceLock::new();
+
+fn pdf_assets() -> &'static PdfFontAssets {
+    PDF_ASSETS.get_or_init(|| {
+        let mut fonts = Vec::new();
+        for data in BUNDLED_FONT_BYTES {
+            let bytes = Bytes::new(*data);
+            for font in Font::iter(bytes) {
+                fonts.push(font);
+            }
+        }
+        for data in typst_assets::fonts() {
+            let bytes = Bytes::new(data);
+            for font in Font::iter(bytes) {
+                fonts.push(font);
+            }
+        }
+        let book = FontBook::from_fonts(&fonts);
+        let library = Library::default();
+        PdfFontAssets {
+            library: Arc::new(LazyHash::new(library)),
+            book: Arc::new(LazyHash::new(book)),
+            fonts: Arc::new(fonts),
+        }
+    })
+}
+
+/// Converts a Markdown + LaTeX document into standalone Typst source code.
+///
+/// Also returns any embedded local image bytes keyed by virtual path (`assets/img_N.ext`).
+pub fn markdown_to_typst(
+    markdown: &str,
+    opts: &PdfExportOptions,
+) -> (String, HashMap<String, Vec<u8>>) {
+    build_typst_document(markdown, opts, false)
+}
+
+/// Exports a Markdown + LaTeX string directly into PDF bytes via Typst.
+///
+/// Uses a fast single-pass compile first; if a user's document contains malformed
+/// LaTeX math, retries with per-equation validation so broken equations render as
+/// clean inline error pills instead of aborting the entire PDF export.
+pub fn export_markdown_to_pdf(
+    markdown: &str,
+    opts: &PdfExportOptions,
+) -> Result<Vec<u8>, PdfExportError> {
+    let (typst_src, assets) = build_typst_document(markdown, opts, false);
+    match compile_typst_to_pdf(&typst_src, &assets, opts) {
+        Ok(pdf_bytes) => Ok(pdf_bytes),
+        Err(_first_err) => {
+            // Retry with per-equation validation so malformed LaTeX degrades gracefully.
+            let (safe_src, safe_assets) = build_typst_document(markdown, opts, true);
+            compile_typst_to_pdf(&safe_src, &safe_assets, opts)
+        }
+    }
+}
+
+/// Exports a Markdown + LaTeX string directly to a `.pdf` file on disk.
+pub fn export_markdown_to_pdf_file(
+    markdown: &str,
+    output_path: impl AsRef<Path>,
+    opts: &PdfExportOptions,
+) -> Result<usize, PdfExportError> {
+    let pdf_bytes = export_markdown_to_pdf(markdown, opts)?;
+    let len = pdf_bytes.len();
+    fs::write(output_path.as_ref(), &pdf_bytes).map_err(|e| PdfExportError::Io(e.to_string()))?;
+    Ok(len)
+}
+
+fn compile_typst_to_pdf(
+    typst_src: &str,
+    embedded_files: &HashMap<String, Vec<u8>>,
+    opts: &PdfExportOptions,
+) -> Result<Vec<u8>, PdfExportError> {
+    let shared = pdf_assets();
+    let source = Source::detached(typst_src.to_string());
+    let world = PdfExportWorld {
+        library: Arc::clone(&shared.library),
+        book: Arc::clone(&shared.book),
+        fonts: Arc::clone(&shared.fonts),
+        source,
+        files: embedded_files.clone(),
+    };
+
+    let compiled = typst::compile::<PagedDocument>(&world);
+    let document = compiled.output.map_err(|errors| {
+        let msg = errors
+            .into_iter()
+            .map(|e| e.message.to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+        PdfExportError::TypstCompile(msg)
+    })?;
+
+    let mut pdf_opts = PdfOptions::default();
+    pdf_opts.creator = Smart::Custom(Some("Mark (Typst)".to_string()));
+    if let Some(title) = &opts.title {
+        pdf_opts.ident = Smart::Custom(title.clone());
+    }
+
+    typst_pdf::pdf(&document, &pdf_opts).map_err(|errors| {
+        let msg = errors
+            .into_iter()
+            .map(|e| e.message.to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+        PdfExportError::PdfEncode(msg)
+    })
+}
+
+struct PdfExportWorld {
+    library: Arc<LazyHash<Library>>,
+    book: Arc<LazyHash<FontBook>>,
+    fonts: Arc<Vec<Font>>,
+    source: Source,
+    files: HashMap<String, Vec<u8>>,
+}
+
+impl World for PdfExportWorld {
+    fn library(&self) -> &LazyHash<Library> {
+        &self.library
+    }
+
+    fn book(&self) -> &LazyHash<FontBook> {
+        &self.book
+    }
+
+    fn main(&self) -> FileId {
+        self.source.id()
+    }
+
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        if id == self.source.id() {
+            Ok(self.source.clone())
+        } else {
+            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+        }
+    }
+
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        let key = id.vpath().get_without_slash();
+        if let Some(bytes) = self.files.get(key) {
+            Ok(Bytes::new(bytes.clone()))
+        } else {
+            Err(FileError::NotFound(key.into()))
+        }
+    }
+
+    fn font(&self, index: usize) -> Option<Font> {
+        self.fonts.get(index).cloned()
+    }
+
+    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
+        None
+    }
+}
+
+// --- Markdown -> Typst Document Converter ---
+
+fn build_typst_document(
+    markdown: &str,
+    opts: &PdfExportOptions,
+    validate_math: bool,
+) -> (String, HashMap<String, Vec<u8>>) {
+    let cmark_opts = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH;
+
+    let events: Vec<Event<'_>> = Parser::new_ext(markdown, cmark_opts).collect();
+
+    // Pass 1: collect footnote definitions so `FootnoteReference` can emit native `#footnote[...]`.
+    let footnotes = extract_footnotes(&events, validate_math);
+
+    // Pass 2: render main document body.
+    let mut converter = TypstConverter {
+        out: String::with_capacity(markdown.len() * 2),
+        files: HashMap::new(),
+        base_dir: opts.base_dir.clone(),
+        footnotes,
+        validate_math,
+        list_stack: Vec::new(),
+        in_code_block: false,
+        code_lang: None,
+        code_buf: String::new(),
+        in_table: false,
+        table_alignments: Vec::new(),
+        table_rows: Vec::new(),
+        current_row: Vec::new(),
+        current_row_is_header: false,
+        cell_buf: None,
+        in_footnote_def: false,
+        in_image: false,
+        image_url: String::new(),
+        image_alt: String::new(),
+        heading_level: None,
+        img_counter: 0,
+    };
+
+    converter.convert_events(&events);
+
+    let title_meta = opts
+        .title
+        .as_deref()
+        .map(|t| format!("#set document(title: \"{}\")\n", escape_typst_string(t)))
+        .unwrap_or_default();
+
+    let paper = escape_typst_string(&opts.paper);
+    let font_size = opts.font_size_pt.clamp(7.0, 24.0);
+
+    let header = format!(
+        r##"{title_meta}#set page(
+  paper: "{paper}",
+  margin: (x: 2.2cm, y: 2.2cm),
+  numbering: "1 / 1",
+  number-align: center,
+)
+#set text(
+  font: ("Open Sans", "Libertinus Serif"),
+  size: {font_size:.1}pt,
+  fill: rgb("#2c313a"),
+)
+#set par(leading: 0.72em, spacing: 0.95em, justify: false)
+#show link: it => std.text(fill: rgb("#2563eb"), it)
+#show raw.where(block: false): it => box(
+  fill: rgb("#f0f2f6"),
+  inset: (x: 3.5pt, y: 0pt),
+  outset: (y: 2.5pt),
+  radius: 3pt,
+  std.text(font: ("JetBrains Mono", "DejaVu Sans Mono"), size: 0.88em, fill: rgb("#24292f"), it),
+)
+#show raw.where(block: true): it => block(
+  width: 100%,
+  fill: rgb("#f4f6f8"),
+  stroke: 0.6pt + rgb("#e5e7eb"),
+  inset: 10pt,
+  radius: 5pt,
+  breakable: true,
+  std.text(font: ("JetBrains Mono", "DejaVu Sans Mono"), size: 8.6pt, fill: rgb("#24292f"), it),
+)
+#show heading.where(level: 1): it => block(
+  above: 1.4em,
+  below: 0.85em,
+  sticky: true,
+  [
+    #std.text(size: 1.9em, weight: "bold", fill: rgb("#1a1e24"), it.body)
+    #v(-0.55em)
+    #line(length: 100%, stroke: 0.75pt + rgb("#e5e7eb"))
+  ],
+)
+#show heading.where(level: 2): it => block(
+  above: 1.25em,
+  below: 0.7em,
+  sticky: true,
+  [
+    #std.text(size: 1.45em, weight: "bold", fill: rgb("#1a1e24"), it.body)
+    #v(-0.5em)
+    #line(length: 100%, stroke: 0.5pt + rgb("#edf0f4"))
+  ],
+)
+#show heading.where(level: 3): it => block(
+  above: 1.1em,
+  below: 0.55em,
+  sticky: true,
+  std.text(size: 1.22em, weight: "semibold", fill: rgb("#1a1e24"), it.body),
+)
+#show heading.where(level: 4): it => block(
+  above: 1.0em,
+  below: 0.45em,
+  sticky: true,
+  std.text(size: 1.08em, weight: "semibold", fill: rgb("#1a1e24"), it.body),
+)
+#show heading.where(level: 5): it => block(
+  above: 0.9em,
+  below: 0.4em,
+  sticky: true,
+  std.text(size: 1.0em, weight: "semibold", fill: rgb("#2c313a"), it.body),
+)
+#show heading.where(level: 6): it => block(
+  above: 0.9em,
+  below: 0.4em,
+  sticky: true,
+  std.text(size: 0.92em, weight: "semibold", fill: rgb("#6b7280"), it.body),
+)
+{MITEX_TYPST_PRELUDE}
+"##
+    );
+
+    let full = format!("{header}\n{}\n", converter.out);
+    (full, converter.files)
+}
+
+fn extract_footnotes(events: &[Event<'_>], validate_math: bool) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut i = 0;
+    while i < events.len() {
+        if let Event::Start(Tag::FootnoteDefinition(label)) = &events[i] {
+            let label = label.to_string();
+            i += 1;
+            let start = i;
+            let mut depth = 1;
+            while i < events.len() && depth > 0 {
+                match &events[i] {
+                    Event::Start(Tag::FootnoteDefinition(_)) => depth += 1,
+                    Event::End(TagEnd::FootnoteDefinition) => depth -= 1,
+                    _ => {}
+                }
+                if depth > 0 {
+                    i += 1;
+                }
+            }
+            let inner_events = &events[start..i];
+            let mut sub = TypstConverter {
+                out: String::new(),
+                files: HashMap::new(),
+                base_dir: None,
+                footnotes: HashMap::new(),
+                validate_math,
+                list_stack: Vec::new(),
+                in_code_block: false,
+                code_lang: None,
+                code_buf: String::new(),
+                in_table: false,
+                table_alignments: Vec::new(),
+                table_rows: Vec::new(),
+                current_row: Vec::new(),
+                current_row_is_header: false,
+                cell_buf: None,
+                in_footnote_def: false,
+                in_image: false,
+                image_url: String::new(),
+                image_alt: String::new(),
+                heading_level: None,
+                img_counter: 0,
+            };
+            sub.convert_events(inner_events);
+            map.insert(label, sub.out.trim().to_string());
+        }
+        i += 1;
+    }
+    map
+}
+
+struct ListState {
+    ordered: bool,
+}
+
+struct TypstConverter {
+    out: String,
+    files: HashMap<String, Vec<u8>>,
+    base_dir: Option<PathBuf>,
+    footnotes: HashMap<String, String>,
+    validate_math: bool,
+    list_stack: Vec<ListState>,
+    in_code_block: bool,
+    code_lang: Option<String>,
+    code_buf: String,
+    in_table: bool,
+    table_alignments: Vec<Alignment>,
+    table_rows: Vec<(bool, Vec<String>)>,
+    current_row: Vec<String>,
+    current_row_is_header: bool,
+    cell_buf: Option<String>,
+    in_footnote_def: bool,
+    in_image: bool,
+    image_url: String,
+    image_alt: String,
+    heading_level: Option<usize>,
+    img_counter: usize,
+}
+
+impl TypstConverter {
+    fn target(&mut self) -> &mut String {
+        if let Some(cell) = self.cell_buf.as_mut() {
+            cell
+        } else {
+            &mut self.out
+        }
+    }
+
+    fn convert_events(&mut self, events: &[Event<'_>]) {
+        for event in events {
+            if self.in_footnote_def {
+                if matches!(event, Event::End(TagEnd::FootnoteDefinition)) {
+                    self.in_footnote_def = false;
+                }
+                continue;
+            }
+
+            if self.in_image {
+                match event {
+                    Event::Text(t) | Event::Code(t) => self.image_alt.push_str(t),
+                    Event::End(TagEnd::Image) => {
+                        self.in_image = false;
+                        self.emit_image();
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+
+            if self.in_code_block {
+                match event {
+                    Event::Text(t) => self.code_buf.push_str(t),
+                    Event::End(TagEnd::CodeBlock) => {
+                        self.in_code_block = false;
+                        let code = self.code_buf.trim_end_matches('\n');
+                        let is_mermaid = self
+                            .code_lang
+                            .as_deref()
+                            .is_some_and(|l| l.eq_ignore_ascii_case("mermaid"));
+
+                        if is_mermaid && let Ok(svg) = render_mermaid_to_svg(code, false) {
+                            let vpath = format!("assets/mermaid_{}.svg", self.img_counter);
+                            self.img_counter += 1;
+                            self.files.insert(vpath.clone(), svg.into_bytes());
+                            self.target().push_str(&format!(
+                                "\n#std.align(center, block(above: 0.9em, below: 0.9em, image(\"{vpath}\", width: 92%)))\n\n"
+                            ));
+                        } else {
+                            let escaped = escape_typst_string(code);
+                            let snippet = match &self.code_lang {
+                                Some(lang) if !lang.is_empty() => format!(
+                                    "\n#raw(block: true, lang: \"{}\", \"{}\")\n\n",
+                                    escape_typst_string(lang),
+                                    escaped
+                                ),
+                                _ => format!("\n#raw(block: true, \"{escaped}\")\n\n"),
+                            };
+                            self.target().push_str(&snippet);
+                        }
+                        self.code_buf.clear();
+                        self.code_lang = None;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+
+            match event {
+                Event::Start(tag) => self.start_tag(tag),
+                Event::End(tag_end) => self.end_tag(tag_end),
+                Event::Text(text) => {
+                    let escaped = escape_typst_markup(text);
+                    self.target().push_str(&escaped);
+                }
+                Event::Code(code) => {
+                    let escaped = escape_typst_string(code);
+                    self.target().push_str(&format!("#raw(\"{escaped}\")"));
+                }
+                Event::InlineMath(latex) => {
+                    let snippet = self.render_math_snippet(latex, false);
+                    self.target().push_str(&snippet);
+                }
+                Event::DisplayMath(latex) => {
+                    let snippet = self.render_math_snippet(latex, true);
+                    self.target().push_str(&snippet);
+                }
+                Event::SoftBreak => {
+                    self.target().push(' ');
+                }
+                Event::HardBreak => {
+                    self.target().push_str(" \\\n");
+                }
+                Event::Rule => {
+                    self.target()
+                        .push_str("\n#v(4pt)\n#line(length: 100%, stroke: 0.75pt + rgb(\"#e5e7eb\"))\n#v(4pt)\n\n");
+                }
+                Event::TaskListMarker(checked) => {
+                    if *checked {
+                        self.target()
+                            .push_str("#std.text(fill: rgb(\"#2563eb\"))[☑] ");
+                    } else {
+                        self.target()
+                            .push_str("#std.text(fill: rgb(\"#6b7280\"))[☐] ");
+                    }
+                }
+                Event::FootnoteReference(label) => {
+                    if let Some(body) = self.footnotes.get(label.as_ref()).cloned() {
+                        self.target().push_str(&format!("#footnote[{body}]"));
+                    } else {
+                        self.target()
+                            .push_str(&format!("#super[{}]", escape_typst_markup(label)));
+                    }
+                }
+                Event::Html(html) | Event::InlineHtml(html) => {
+                    let escaped = escape_typst_markup(html);
+                    self.target().push_str(&escaped);
+                }
+            }
+        }
+    }
+
+    fn start_tag(&mut self, tag: &Tag<'_>) {
+        match tag {
+            Tag::Paragraph => {}
+            Tag::Heading { level, .. } => {
+                let n = match level {
+                    HeadingLevel::H1 => 1,
+                    HeadingLevel::H2 => 2,
+                    HeadingLevel::H3 => 3,
+                    HeadingLevel::H4 => 4,
+                    HeadingLevel::H5 => 5,
+                    HeadingLevel::H6 => 6,
+                };
+                self.heading_level = Some(n);
+                let hashes = "=".repeat(n);
+                self.target().push_str(&format!("\n{hashes} "));
+            }
+            Tag::BlockQuote(_) => {
+                self.target().push_str(
+                    "\n#block(width: 100%, inset: (left: 11pt, y: 4pt), stroke: (left: 2.5pt + rgb(\"#d0d7de\")), std.text(fill: rgb(\"#57606a\"))[\n",
+                );
+            }
+            Tag::CodeBlock(kind) => {
+                self.in_code_block = true;
+                self.code_buf.clear();
+                self.code_lang = match kind {
+                    CodeBlockKind::Fenced(lang) => {
+                        let first = lang.trim().split_whitespace().next().unwrap_or("");
+                        if first.is_empty() {
+                            None
+                        } else {
+                            Some(first.to_string())
+                        }
+                    }
+                    CodeBlockKind::Indented => None,
+                };
+            }
+            Tag::List(first_num) => {
+                if self.list_stack.is_empty() {
+                    self.target().push('\n');
+                }
+                self.list_stack.push(ListState {
+                    ordered: first_num.is_some(),
+                });
+            }
+            Tag::Item => {
+                let depth = self.list_stack.len().saturating_sub(1);
+                let ordered = self
+                    .list_stack
+                    .last()
+                    .map(|l| l.ordered)
+                    .unwrap_or(false);
+                let indent = "  ".repeat(depth);
+                let marker = if ordered { "+ " } else { "- " };
+                self.target().push_str(&format!("{indent}{marker}"));
+            }
+            Tag::Strong => self.target().push_str("#strong["),
+            Tag::Emphasis => self.target().push_str("#emph["),
+            Tag::Strikethrough => self.target().push_str("#strike["),
+            Tag::Link { dest_url, .. } => {
+                let url = escape_typst_string(dest_url);
+                self.target().push_str(&format!("#link(\"{url}\")["));
+            }
+            Tag::Image { dest_url, .. } => {
+                self.in_image = true;
+                self.image_url = dest_url.to_string();
+                self.image_alt.clear();
+            }
+            Tag::Table(aligns) => {
+                self.in_table = true;
+                self.table_alignments = aligns.clone();
+                self.table_rows.clear();
+            }
+            Tag::TableHead => {
+                self.current_row.clear();
+                self.current_row_is_header = true;
+            }
+            Tag::TableRow => {
+                self.current_row.clear();
+                self.current_row_is_header = false;
+            }
+            Tag::TableCell => {
+                self.cell_buf = Some(String::new());
+            }
+            Tag::FootnoteDefinition(_) => {
+                self.in_footnote_def = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn end_tag(&mut self, tag_end: &TagEnd) {
+        match tag_end {
+            TagEnd::Paragraph => {
+                if self.list_stack.is_empty() {
+                    self.target().push_str("\n\n");
+                } else {
+                    self.target().push('\n');
+                }
+            }
+            TagEnd::Heading(_) => {
+                self.heading_level = None;
+                self.target().push_str("\n\n");
+            }
+            TagEnd::BlockQuote(_) => {
+                self.target().push_str("\n])\n\n");
+            }
+            TagEnd::List(_) => {
+                self.list_stack.pop();
+                if self.list_stack.is_empty() {
+                    self.target().push('\n');
+                }
+            }
+            TagEnd::Item => {
+                if !self.target().ends_with('\n') {
+                    self.target().push('\n');
+                }
+            }
+            TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link => {
+                self.target().push(']');
+            }
+            TagEnd::TableCell => {
+                if let Some(cell) = self.cell_buf.take() {
+                    self.current_row.push(cell.trim().to_string());
+                }
+            }
+            TagEnd::TableHead | TagEnd::TableRow => {
+                if !self.current_row.is_empty() {
+                    let row = std::mem::take(&mut self.current_row);
+                    self.table_rows.push((self.current_row_is_header, row));
+                }
+            }
+            TagEnd::Table => {
+                self.in_table = false;
+                self.emit_table();
+            }
+            _ => {}
+        }
+    }
+
+    fn render_math_snippet(&self, latex: &str, display: bool) -> String {
+        let trimmed = latex.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let converted = mitex::convert_math(trimmed, None);
+        let valid = match &converted {
+            Ok(typst_math) => {
+                if self.validate_math {
+                    MathEngine::global()
+                        .render_typst_math(
+                            typst_math,
+                            MathRenderOptions {
+                                display_mode: display,
+                                scale_factor: 1.0,
+                                ..Default::default()
+                            },
+                        )
+                        .is_ok()
+                } else {
+                    true
+                }
+            }
+            Err(_) => false,
+        };
+
+        if valid && let Ok(typst_math) = converted {
+            if display {
+                format!("\n$ {} $\n\n", typst_math.trim())
+            } else {
+                format!("${}$", typst_math.trim())
+            }
+        } else {
+            let escaped = escape_typst_string(trimmed);
+            if display {
+                format!(
+                    "\n#block(fill: rgb(\"#fef2f2\"), stroke: 0.5pt + rgb(\"#fca5a5\"), inset: 8pt, radius: 4pt, std.text(fill: rgb(\"#dc2626\"), raw(\"{escaped}\")))\n\n"
+                )
+            } else {
+                format!("#std.text(fill: rgb(\"#dc2626\"), raw(\"{escaped}\"))")
+            }
+        }
+    }
+
+    fn emit_table(&mut self) {
+        let col_count = self
+            .table_rows
+            .iter()
+            .map(|(_, r)| r.len())
+            .max()
+            .unwrap_or(0)
+            .max(self.table_alignments.len());
+        if col_count == 0 {
+            return;
+        }
+        let align_tuple: Vec<&'static str> = (0..col_count)
+            .map(|i| match self.table_alignments.get(i).copied() {
+                Some(Alignment::Left) => "left",
+                Some(Alignment::Center) => "center",
+                Some(Alignment::Right) => "right",
+                _ => "left",
+            })
+            .collect();
+
+        let mut s = format!(
+            "\n#table(\n  columns: {col_count},\n  align: ({}),\n  inset: 7pt,\n  stroke: 0.5pt + rgb(\"#e5e7eb\"),\n  fill: (_, y) => if y == 0 {{ rgb(\"#f3f5f8\") }},\n",
+            align_tuple.join(", ")
+        );
+        for (is_header, row) in &self.table_rows {
+            for ci in 0..col_count {
+                let cell = row.get(ci).map(|c| c.as_str()).unwrap_or("");
+                if *is_header {
+                    s.push_str(&format!("  [#strong[{cell}]],\n"));
+                } else {
+                    s.push_str(&format!("  [{cell}],\n"));
+                }
+            }
+        }
+        s.push_str(")\n\n");
+        self.out.push_str(&s);
+        self.table_rows.clear();
+        self.table_alignments.clear();
+    }
+
+    fn emit_image(&mut self) {
+        let url = self.image_url.trim().to_string();
+        let alt = self.image_alt.trim().to_string();
+
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            let resolved = {
+                let p = PathBuf::from(&url);
+                if p.is_absolute() {
+                    p
+                } else if let Some(dir) = &self.base_dir {
+                    dir.join(p)
+                } else {
+                    p
+                }
+            };
+            if let Ok(bytes) = fs::read(&resolved) {
+                let ext = resolved
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png")
+                    .to_lowercase();
+                let vpath = format!("assets/img_{}.{ext}", self.img_counter);
+                self.img_counter += 1;
+                self.files.insert(vpath.clone(), bytes);
+
+                let snippet = if alt.is_empty() {
+                    format!("\n#std.align(center, image(\"{vpath}\", width: 85%))\n\n")
+                } else {
+                    format!(
+                        "\n#figure(image(\"{vpath}\", width: 85%), caption: [{}])\n\n",
+                        escape_typst_markup(&alt)
+                    )
+                };
+                self.target().push_str(&snippet);
+                return;
+            }
+        }
+
+        // Graceful fallback for remote or missing images.
+        let label = if alt.is_empty() { url } else { alt };
+        self.target().push_str(&format!(
+            "#emph[[Image: {}]]",
+            escape_typst_markup(&label)
+        ));
+    }
+}
+
+/// Escapes plain prose text for Typst markup mode so arbitrary Markdown characters
+/// never trigger unintended Typst syntax.
+fn escape_typst_markup(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '\\' | '#' | '$' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '@' | '~' | '/' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Escapes text for use inside a double-quoted Typst string literal `"..."`.
+fn escape_typst_string(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '\t' => out.push_str("\\t"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}

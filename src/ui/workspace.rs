@@ -1,0 +1,2367 @@
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, Decorations, EntityInputHandler,
+    FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, ResizeEdge,
+    ScrollDelta, ScrollEvent, SharedString, Size, UTF16Selection, Window, WindowControlArea,
+    actions, canvas, div, point, prelude::*, px, rgb, transparent_black, white,
+};
+
+use crate::diagram::{MermaidCache, MermaidCacheKey};
+use crate::editor::{CloseTabOutcome, EditKind, EditorCore, Selection, TabManager};
+use crate::export::{PdfExportOptions, export_markdown_to_pdf_file};
+use crate::math::{MathCache, MathCacheKey};
+
+use super::editor_element::{GpuiMathImage, LayoutSnapshot, MarkdownEditorElement};
+use super::fonts::{MONO_FONT, PROSE_FONT};
+use super::theme::{Theme, ThemeMode};
+
+actions!(
+    mark_editor,
+    [
+        Undo,
+        Redo,
+        Backspace,
+        Delete,
+        DeleteWordBackward,
+        DeleteWordForward,
+        Enter,
+        Tab,
+        ShiftTab,
+        Left,
+        Right,
+        Up,
+        Down,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        Home,
+        End,
+        SelectHome,
+        SelectEnd,
+        DocStart,
+        DocEnd,
+        PageUp,
+        PageDown,
+        SelectAll,
+        Copy,
+        Cut,
+        Paste,
+        ToggleBold,
+        ToggleItalic,
+        ToggleStrike,
+        ToggleInlineCode,
+        ToggleInlineMath,
+        InsertLink,
+        InsertCodeBlock,
+        InsertMathBlock,
+        InsertMermaid,
+        InsertTable,
+        InsertHr,
+        Heading1,
+        Heading2,
+        Heading3,
+        Heading4,
+        Heading5,
+        Heading6,
+        Paragraph,
+        ToggleBlockquote,
+        ToggleBulletList,
+        ToggleOrderedList,
+        ToggleTaskList,
+        NewFile,
+        OpenFile,
+        SaveFile,
+        SaveFileAs,
+        ExportPdf,
+        CloseTab,
+        NextTab,
+        PrevTab,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        SelectTab7,
+        SelectTab8,
+        SelectTab9,
+        ToggleTheme,
+        ToggleOutline,
+        ToggleFind,
+        FindNext,
+        FindPrev,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        Escape,
+        Quit,
+    ]
+);
+
+#[cfg(target_os = "macos")]
+macro_rules! primary {
+    ($rest:literal) => {
+        concat!("cmd-", $rest)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! primary {
+    ($rest:literal) => {
+        concat!("ctrl-", $rest)
+    };
+}
+
+/// Builds the full default keymap for Mark (`cmd-*` on macOS, `ctrl-*` on Linux/Windows).
+pub fn default_key_bindings() -> Vec<KeyBinding> {
+    vec![
+        // Undo / Redo
+        KeyBinding::new(primary!("z"), Undo, None),
+        KeyBinding::new(primary!("shift-z"), Redo, None),
+        KeyBinding::new(primary!("y"), Redo, None),
+        // Basic editing
+        KeyBinding::new("backspace", Backspace, None),
+        KeyBinding::new("delete", Delete, None),
+        KeyBinding::new("ctrl-backspace", DeleteWordBackward, None),
+        KeyBinding::new("alt-backspace", DeleteWordBackward, None),
+        KeyBinding::new("ctrl-delete", DeleteWordForward, None),
+        KeyBinding::new("enter", Enter, None),
+        KeyBinding::new("tab", Tab, None),
+        KeyBinding::new("shift-tab", ShiftTab, None),
+        KeyBinding::new("escape", Escape, None),
+        // Cursor & selection movement
+        KeyBinding::new("left", Left, None),
+        KeyBinding::new("right", Right, None),
+        KeyBinding::new("up", Up, None),
+        KeyBinding::new("down", Down, None),
+        KeyBinding::new("shift-left", SelectLeft, None),
+        KeyBinding::new("shift-right", SelectRight, None),
+        KeyBinding::new("shift-up", SelectUp, None),
+        KeyBinding::new("shift-down", SelectDown, None),
+        KeyBinding::new("ctrl-left", WordLeft, None),
+        KeyBinding::new("ctrl-right", WordRight, None),
+        KeyBinding::new("alt-left", WordLeft, None),
+        KeyBinding::new("alt-right", WordRight, None),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, None),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, None),
+        KeyBinding::new("home", Home, None),
+        KeyBinding::new("end", End, None),
+        KeyBinding::new("shift-home", SelectHome, None),
+        KeyBinding::new("shift-end", SelectEnd, None),
+        KeyBinding::new(primary!("home"), DocStart, None),
+        KeyBinding::new(primary!("end"), DocEnd, None),
+        KeyBinding::new("pageup", PageUp, None),
+        KeyBinding::new("pagedown", PageDown, None),
+        KeyBinding::new(primary!("a"), SelectAll, None),
+        // Clipboard
+        KeyBinding::new(primary!("c"), Copy, None),
+        KeyBinding::new(primary!("x"), Cut, None),
+        KeyBinding::new(primary!("v"), Paste, None),
+        // Markdown & Math formatting
+        KeyBinding::new(primary!("b"), ToggleBold, None),
+        KeyBinding::new(primary!("i"), ToggleItalic, None),
+        KeyBinding::new(primary!("shift-x"), ToggleStrike, None),
+        KeyBinding::new(primary!("`"), ToggleInlineCode, None),
+        KeyBinding::new(primary!("m"), ToggleInlineMath, None),
+        KeyBinding::new(primary!("shift-m"), InsertMathBlock, None),
+        KeyBinding::new(primary!("k"), InsertLink, None),
+        KeyBinding::new(primary!("shift-k"), InsertCodeBlock, None),
+        KeyBinding::new(primary!("shift-g"), InsertMermaid, None),
+        KeyBinding::new(primary!("shift-t"), InsertTable, None),
+        KeyBinding::new(primary!("1"), Heading1, None),
+        KeyBinding::new(primary!("2"), Heading2, None),
+        KeyBinding::new(primary!("3"), Heading3, None),
+        KeyBinding::new(primary!("4"), Heading4, None),
+        KeyBinding::new(primary!("5"), Heading5, None),
+        KeyBinding::new(primary!("6"), Heading6, None),
+        KeyBinding::new(primary!("0"), Paragraph, None),
+        KeyBinding::new(primary!("shift-q"), ToggleBlockquote, None),
+        KeyBinding::new(primary!("shift-u"), ToggleBulletList, None),
+        KeyBinding::new(primary!("shift-l"), ToggleOrderedList, None),
+        KeyBinding::new(primary!("shift-c"), ToggleTaskList, None),
+        // Tabs & Files
+        KeyBinding::new(primary!("n"), NewFile, None),
+        KeyBinding::new(primary!("t"), NewFile, None),
+        KeyBinding::new(primary!("w"), CloseTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        KeyBinding::new("ctrl-pagedown", NextTab, None),
+        KeyBinding::new("ctrl-pageup", PrevTab, None),
+        KeyBinding::new("alt-1", SelectTab1, None),
+        KeyBinding::new("alt-2", SelectTab2, None),
+        KeyBinding::new("alt-3", SelectTab3, None),
+        KeyBinding::new("alt-4", SelectTab4, None),
+        KeyBinding::new("alt-5", SelectTab5, None),
+        KeyBinding::new("alt-6", SelectTab6, None),
+        KeyBinding::new("alt-7", SelectTab7, None),
+        KeyBinding::new("alt-8", SelectTab8, None),
+        KeyBinding::new("alt-9", SelectTab9, None),
+        KeyBinding::new(primary!("o"), OpenFile, None),
+        KeyBinding::new(primary!("s"), SaveFile, None),
+        KeyBinding::new(primary!("shift-s"), SaveFileAs, None),
+        KeyBinding::new(primary!("shift-e"), ExportPdf, None),
+        // Workspace UI
+        KeyBinding::new(primary!("shift-d"), ToggleTheme, None),
+        KeyBinding::new(primary!("\\"), ToggleOutline, None),
+        KeyBinding::new(primary!("f"), ToggleFind, None),
+        KeyBinding::new("f3", FindNext, None),
+        KeyBinding::new("shift-f3", FindPrev, None),
+        KeyBinding::new(primary!("="), ZoomIn, None),
+        KeyBinding::new(primary!("-"), ZoomOut, None),
+        KeyBinding::new(primary!("shift-0"), ZoomReset, None),
+        KeyBinding::new(primary!("q"), Quit, None),
+    ]
+}
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(default_key_bindings());
+}
+
+pub struct MarkWorkspace {
+    pub tabs: TabManager,
+    pub focus_handle: FocusHandle,
+    pub theme_mode: ThemeMode,
+    pub base_font_size: f32,
+    pub show_outline: bool,
+    pub show_find_bar: bool,
+    pub is_selecting: bool,
+    last_click_time: Option<Instant>,
+    click_count: u8,
+    pub layout_snapshot: LayoutSnapshot,
+    pub math_cache: MathCache,
+    pub ui_math_images: HashMap<MathCacheKey, GpuiMathImage>,
+    pub mermaid_cache: MermaidCache,
+    pub ui_mermaid_images: HashMap<MermaidCacheKey, GpuiMathImage>,
+    pub status_message: Option<String>,
+}
+
+impl MarkWorkspace {
+    pub fn new(initial_text: &str, file_path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        Self::from_documents(vec![(initial_text.to_string(), file_path)], cx)
+    }
+
+    pub fn from_documents(
+        docs: Vec<(String, Option<PathBuf>)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            tabs: TabManager::from_documents(docs),
+            focus_handle: cx.focus_handle(),
+            theme_mode: ThemeMode::Light,
+            base_font_size: 16.0,
+            show_outline: true,
+            show_find_bar: false,
+            is_selecting: false,
+            last_click_time: None,
+            click_count: 0,
+            layout_snapshot: LayoutSnapshot::default(),
+            math_cache: MathCache::default(),
+            ui_math_images: HashMap::new(),
+            mermaid_cache: MermaidCache::default(),
+            ui_mermaid_images: HashMap::new(),
+            status_message: None,
+        }
+    }
+
+    fn editor(&self) -> &EditorCore {
+        &self.tabs.active().editor
+    }
+
+    fn editor_mut(&mut self) -> &mut EditorCore {
+        &mut self.tabs.active_mut().editor
+    }
+
+    pub fn ensure_parsed(&mut self) {
+        self.tabs.active_mut().ensure_parsed();
+    }
+
+    fn ensure_caret_visible(&mut self) {
+        let vp = self.layout_snapshot.viewport_bounds;
+        let vh: f32 = vp.size.height.into();
+        if vh <= 1.0 {
+            return;
+        }
+        let vp_top: f32 = vp.top().into();
+        let vp_bottom: f32 = vp.bottom().into();
+        let margin = 48.0;
+        let head = self.editor().selection.head;
+        let max_scroll = self.layout_snapshot.max_scroll();
+
+        if let Some(caret) = self.layout_snapshot.bounds_for_buffer_offset(head) {
+            let ct: f32 = caret.top().into();
+            let cb: f32 = caret.bottom().into();
+            let scroll = &mut self.tabs.active_mut().scroll_y;
+            if ct < vp_top + margin {
+                let delta = (vp_top + margin) - ct;
+                *scroll = (*scroll - delta).max(0.0);
+            } else if cb > vp_bottom - margin {
+                let delta = cb - (vp_bottom - margin);
+                *scroll = (*scroll + delta).min(max_scroll);
+            }
+        }
+    }
+
+    fn after_edit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.ensure_parsed();
+        self.status_message = None;
+        self.ensure_caret_visible();
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn after_selection_move(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.ensure_caret_visible();
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn after_tab_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_parsed();
+        self.is_selecting = false;
+        self.status_message = None;
+        window.focus(&self.focus_handle, cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    // --- Actions ---
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor_mut().undo() {
+            self.after_edit(window, cx);
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor_mut().redo() {
+            self.after_edit(window, cx);
+        }
+    }
+
+    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_find_bar {
+            let mut q = self.editor().find_query.clone();
+            q.pop();
+            self.editor_mut().set_find_query(&q);
+            cx.notify();
+            return;
+        }
+        self.editor_mut().backspace();
+        self.after_edit(window, cx);
+    }
+
+    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_find_bar {
+            return;
+        }
+        self.editor_mut().delete_forward();
+        self.after_edit(window, cx);
+    }
+
+    fn delete_word_backward(
+        &mut self,
+        _: &DeleteWordBackward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show_find_bar {
+            self.editor_mut().set_find_query("");
+            cx.notify();
+            return;
+        }
+        self.editor_mut().delete_word_backward();
+        self.after_edit(window, cx);
+    }
+
+    fn delete_word_forward(
+        &mut self,
+        _: &DeleteWordForward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().delete_word_forward();
+        self.after_edit(window, cx);
+    }
+
+    fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_find_bar {
+            self.editor_mut().find_next();
+            self.after_selection_move(window, cx);
+            return;
+        }
+        self.editor_mut().insert_newline_smart();
+        self.after_edit(window, cx);
+    }
+
+    fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_find_bar {
+            return;
+        }
+        self.editor_mut().indent();
+        self.after_edit(window, cx);
+    }
+
+    fn shift_tab(&mut self, _: &ShiftTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_find_bar {
+            return;
+        }
+        self.editor_mut().outdent();
+        self.after_edit(window, cx);
+    }
+
+    fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_left(false);
+        self.after_selection_move(window, cx);
+    }
+
+    fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_right(false);
+        self.after_selection_move(window, cx);
+    }
+
+    fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_up_logical(false);
+        self.after_selection_move(window, cx);
+    }
+
+    fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_down_logical(false);
+        self.after_selection_move(window, cx);
+    }
+
+    fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_left(true);
+        self.after_selection_move(window, cx);
+    }
+
+    fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_right(true);
+        self.after_selection_move(window, cx);
+    }
+
+    fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_up_logical(true);
+        self.after_selection_move(window, cx);
+    }
+
+    fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_down_logical(true);
+        self.after_selection_move(window, cx);
+    }
+
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_word_left(false);
+        self.after_selection_move(window, cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_word_right(false);
+        self.after_selection_move(window, cx);
+    }
+
+    fn select_word_left(
+        &mut self,
+        _: &SelectWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().move_word_left(true);
+        self.after_selection_move(window, cx);
+    }
+
+    fn select_word_right(
+        &mut self,
+        _: &SelectWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().move_word_right(true);
+        self.after_selection_move(window, cx);
+    }
+
+    fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_line_start(false);
+        self.after_selection_move(window, cx);
+    }
+
+    fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_line_end(false);
+        self.after_selection_move(window, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_line_start(true);
+        self.after_selection_move(window, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_line_end(true);
+        self.after_selection_move(window, cx);
+    }
+
+    fn doc_start(&mut self, _: &DocStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_doc_start(false);
+        self.tabs.active_mut().scroll_y = 0.0;
+        self.after_selection_move(window, cx);
+    }
+
+    fn doc_end(&mut self, _: &DocEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_doc_end(false);
+        let max_scroll = self.layout_snapshot.max_scroll();
+        self.tabs.active_mut().scroll_y = max_scroll;
+        self.after_selection_move(window, cx);
+    }
+
+    fn page_up(&mut self, _: &PageUp, _window: &mut Window, cx: &mut Context<Self>) {
+        let vh: f32 = self.layout_snapshot.viewport_bounds.size.height.into();
+        let scroll = &mut self.tabs.active_mut().scroll_y;
+        *scroll = (*scroll - (vh * 0.85).max(200.0)).max(0.0);
+        cx.notify();
+    }
+
+    fn page_down(&mut self, _: &PageDown, _window: &mut Window, cx: &mut Context<Self>) {
+        let vh: f32 = self.layout_snapshot.viewport_bounds.size.height.into();
+        let max_scroll = self.layout_snapshot.max_scroll();
+        let scroll = &mut self.tabs.active_mut().scroll_y;
+        *scroll = (*scroll + (vh * 0.85).max(200.0)).min(max_scroll);
+        cx.notify();
+    }
+
+    fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().select_all();
+        self.after_selection_move(window, cx);
+    }
+
+    fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.editor().selected_text();
+        if !selected.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected));
+        }
+    }
+
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cut) = self.editor_mut().cut() {
+            cx.write_to_clipboard(ClipboardItem::new_string(cut));
+            self.after_edit(window, cx);
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            if self.show_find_bar {
+                let mut q = self.editor().find_query.clone();
+                q.push_str(&text.replace('\n', " "));
+                self.editor_mut().set_find_query(&q);
+                cx.notify();
+                return;
+            }
+            self.editor_mut().paste(&text);
+            self.after_edit(window, cx);
+        }
+    }
+
+    // --- Formatting Actions ---
+
+    fn toggle_bold(&mut self, _: &ToggleBold, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().toggle_bold();
+        self.after_edit(window, cx);
+    }
+
+    fn toggle_italic(&mut self, _: &ToggleItalic, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().toggle_italic();
+        self.after_edit(window, cx);
+    }
+
+    fn toggle_strike(&mut self, _: &ToggleStrike, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().toggle_strikethrough();
+        self.after_edit(window, cx);
+    }
+
+    fn toggle_inline_code(
+        &mut self,
+        _: &ToggleInlineCode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().toggle_inline_code();
+        self.after_edit(window, cx);
+    }
+
+    fn toggle_inline_math(
+        &mut self,
+        _: &ToggleInlineMath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().toggle_inline_math();
+        self.after_edit(window, cx);
+    }
+
+    fn insert_link(&mut self, _: &InsertLink, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().insert_link();
+        self.after_edit(window, cx);
+    }
+
+    fn insert_code_block(
+        &mut self,
+        _: &InsertCodeBlock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().insert_code_block();
+        self.after_edit(window, cx);
+    }
+
+    fn insert_math_block(
+        &mut self,
+        _: &InsertMathBlock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().insert_math_block();
+        self.after_edit(window, cx);
+    }
+
+    fn insert_mermaid(
+        &mut self,
+        _: &InsertMermaid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().insert_mermaid_diagram();
+        self.after_edit(window, cx);
+    }
+
+    fn insert_table(&mut self, _: &InsertTable, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().insert_table();
+        self.after_edit(window, cx);
+    }
+
+    fn insert_hr(&mut self, _: &InsertHr, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().insert_horizontal_rule();
+        self.after_edit(window, cx);
+    }
+
+    fn heading_1(&mut self, _: &Heading1, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().set_heading_level(1);
+        self.after_edit(window, cx);
+    }
+
+    fn heading_2(&mut self, _: &Heading2, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().set_heading_level(2);
+        self.after_edit(window, cx);
+    }
+
+    fn heading_3(&mut self, _: &Heading3, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().set_heading_level(3);
+        self.after_edit(window, cx);
+    }
+
+    fn heading_4(&mut self, _: &Heading4, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().set_heading_level(4);
+        self.after_edit(window, cx);
+    }
+
+    fn heading_5(&mut self, _: &Heading5, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().set_heading_level(5);
+        self.after_edit(window, cx);
+    }
+
+    fn heading_6(&mut self, _: &Heading6, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().set_heading_level(6);
+        self.after_edit(window, cx);
+    }
+
+    fn paragraph(&mut self, _: &Paragraph, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().set_heading_level(0);
+        self.after_edit(window, cx);
+    }
+
+    fn toggle_blockquote(
+        &mut self,
+        _: &ToggleBlockquote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().toggle_blockquote();
+        self.after_edit(window, cx);
+    }
+
+    fn toggle_bullet_list(
+        &mut self,
+        _: &ToggleBulletList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().toggle_bullet_list();
+        self.after_edit(window, cx);
+    }
+
+    fn toggle_ordered_list(
+        &mut self,
+        _: &ToggleOrderedList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().toggle_ordered_list();
+        self.after_edit(window, cx);
+    }
+
+    fn toggle_task_list(
+        &mut self,
+        _: &ToggleTaskList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_mut().toggle_task_list();
+        self.after_edit(window, cx);
+    }
+
+    // --- Tab & File Actions ---
+
+    fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.new_tab();
+        self.after_tab_switch(window, cx);
+        self.status_message = Some("New tab".into());
+    }
+
+    fn close_tab_action(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.tabs.active().id;
+        self.request_close_tab_by_id(id, window, cx);
+    }
+
+    fn request_close_tab_by_id(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.tabs.request_close_tab(tab_id) {
+            CloseTabOutcome::Closed => {
+                self.after_tab_switch(window, cx);
+            }
+            CloseTabOutcome::NeedsConfirmation { .. } => {
+                self.ensure_parsed();
+                window.notify_text_input_changed(&self.focus_handle);
+                cx.notify();
+            }
+        }
+    }
+
+    fn confirm_save_and_close(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let has_path = self
+            .tabs
+            .find_by_id(tab_id)
+            .is_some_and(|(_, t)| t.editor.file_path.is_some());
+
+        if has_path {
+            let save_res = self
+                .tabs
+                .find_by_id_mut(tab_id)
+                .map(|(_, t)| t.editor.save_to_file(None));
+            match save_res {
+                Some(Ok(_)) => {
+                    self.tabs.force_close_tab(tab_id);
+                    self.after_tab_switch(window, cx);
+                    self.status_message = Some("Saved and closed".into());
+                }
+                Some(Err(e)) => {
+                    self.status_message = Some(format!("Save failed: {e}"));
+                    cx.notify();
+                }
+                None => {}
+            }
+        } else {
+            // Untitled dirty tab: open Save As dialog, then close once saved.
+            let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let rx = cx.prompt_for_new_path(&dir, Some("document.md"));
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(Some(path))) = rx.await {
+                    let _ = this.update(cx, |ws, cx| {
+                        let save_res = ws
+                            .tabs
+                            .find_by_id_mut(tab_id)
+                            .map(|(_, t)| t.editor.save_to_file(Some(path)));
+                        match save_res {
+                            Some(Ok(p)) => {
+                                ws.tabs.force_close_tab(tab_id);
+                                ws.ensure_parsed();
+                                ws.status_message = Some(format!(
+                                    "Saved {} and closed",
+                                    p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+                                ));
+                            }
+                            Some(Err(e)) => {
+                                ws.status_message = Some(format!("Save failed: {e}"));
+                            }
+                            None => {}
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn confirm_discard_and_close(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tabs.force_close_tab(tab_id);
+        self.after_tab_switch(window, cx);
+    }
+
+    fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.next_tab();
+        self.after_tab_switch(window, cx);
+    }
+
+    fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.prev_tab();
+        self.after_tab_switch(window, cx);
+    }
+
+    fn select_tab_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.select_index(index) {
+            self.after_tab_switch(window, cx);
+        }
+    }
+
+    fn select_tab_1(&mut self, _: &SelectTab1, w: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_index(0, w, cx);
+    }
+    fn select_tab_2(&mut self, _: &SelectTab2, w: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_index(1, w, cx);
+    }
+    fn select_tab_3(&mut self, _: &SelectTab3, w: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_index(2, w, cx);
+    }
+    fn select_tab_4(&mut self, _: &SelectTab4, w: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_index(3, w, cx);
+    }
+    fn select_tab_5(&mut self, _: &SelectTab5, w: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_index(4, w, cx);
+    }
+    fn select_tab_6(&mut self, _: &SelectTab6, w: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_index(5, w, cx);
+    }
+    fn select_tab_7(&mut self, _: &SelectTab7, w: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_index(6, w, cx);
+    }
+    fn select_tab_8(&mut self, _: &SelectTab8, w: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_index(7, w, cx);
+    }
+    fn select_tab_9(&mut self, _: &SelectTab9, w: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_index(8, w, cx);
+    }
+
+    fn open_file(&mut self, _: &OpenFile, _window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Open Markdown File(s)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |ws, cx| {
+                    let mut last_opened = None;
+                    for path in paths {
+                        match ws.tabs.open_file(&path) {
+                            Ok(_) => {
+                                last_opened = Some(
+                                    path.file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("file")
+                                        .to_string(),
+                                );
+                            }
+                            Err(e) => {
+                                ws.status_message = Some(format!("Open failed: {e}"));
+                            }
+                        }
+                    }
+                    if let Some(name) = last_opened {
+                        ws.ensure_parsed();
+                        ws.status_message = Some(format!("Opened {name}"));
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn save_file(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor().file_path.is_some() {
+            match self.editor_mut().save_to_file(None) {
+                Ok(p) => {
+                    self.status_message = Some(format!(
+                        "Saved {}",
+                        p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+                    ));
+                }
+                Err(e) => {
+                    self.status_message = Some(format!("Save failed: {e}"));
+                }
+            }
+            cx.notify();
+        } else {
+            self.save_file_as(&SaveFileAs, window, cx);
+        }
+    }
+
+    fn save_file_as(&mut self, _: &SaveFileAs, _window: &mut Window, cx: &mut Context<Self>) {
+        let active_id = self.tabs.active().id;
+        let dir = self
+            .editor()
+            .file_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let suggested = self
+            .editor()
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("document.md");
+        let rx = cx.prompt_for_new_path(&dir, Some(suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |ws, cx| {
+                    if let Some((_, tab)) = ws.tabs.find_by_id_mut(active_id) {
+                        match tab.editor.save_to_file(Some(path)) {
+                            Ok(p) => {
+                                ws.status_message = Some(format!(
+                                    "Saved {}",
+                                    p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+                                ));
+                            }
+                            Err(e) => {
+                                ws.status_message = Some(format!("Save failed: {e}"));
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn export_pdf(&mut self, _: &ExportPdf, _window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self
+            .editor()
+            .file_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let stem = self
+            .editor()
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .unwrap_or("document");
+        let suggested = format!("{stem}.pdf");
+        let title = Some(stem.to_string());
+        let base_dir = self
+            .editor()
+            .file_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf());
+        let markdown = self.editor().buffer.text();
+
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |ws, cx| {
+                    ws.status_message = Some("Exporting PDF…".to_string());
+                    cx.notify();
+                });
+
+                let export_path = path.clone();
+                let opts = PdfExportOptions {
+                    title,
+                    base_dir,
+                    ..Default::default()
+                };
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { export_markdown_to_pdf_file(&markdown, &export_path, &opts) })
+                    .await;
+
+                let _ = this.update(cx, |ws, cx| {
+                    match result {
+                        Ok(bytes) => {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("document.pdf");
+                            ws.status_message =
+                                Some(format!("Exported {name} ({:.1} KB)", bytes as f64 / 1024.0));
+                        }
+                        Err(err) => {
+                            ws.status_message = Some(format!("PDF export failed: {err}"));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_theme(&mut self, _: &ToggleTheme, _window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_mode = self.theme_mode.toggle();
+        cx.notify();
+    }
+
+    fn toggle_outline(&mut self, _: &ToggleOutline, _window: &mut Window, cx: &mut Context<Self>) {
+        self.show_outline = !self.show_outline;
+        cx.notify();
+    }
+
+    fn toggle_find(&mut self, _: &ToggleFind, _window: &mut Window, cx: &mut Context<Self>) {
+        self.show_find_bar = !self.show_find_bar;
+        if !self.show_find_bar {
+            self.editor_mut().set_find_query("");
+        }
+        cx.notify();
+    }
+
+    fn find_next(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor_mut().find_next().is_some() {
+            self.after_selection_move(window, cx);
+        }
+    }
+
+    fn find_prev(&mut self, _: &FindPrev, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor_mut().find_prev().is_some() {
+            self.after_selection_move(window, cx);
+        }
+    }
+
+    fn zoom_in(&mut self, _: &ZoomIn, _window: &mut Window, cx: &mut Context<Self>) {
+        self.base_font_size = (self.base_font_size + 1.0).min(28.0);
+        cx.notify();
+    }
+
+    fn zoom_out(&mut self, _: &ZoomOut, _window: &mut Window, cx: &mut Context<Self>) {
+        self.base_font_size = (self.base_font_size - 1.0).max(11.0);
+        cx.notify();
+    }
+
+    fn zoom_reset(&mut self, _: &ZoomReset, _window: &mut Window, cx: &mut Context<Self>) {
+        self.base_font_size = 16.0;
+        cx.notify();
+    }
+
+    fn escape(&mut self, _: &Escape, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.pending_close_tab_id.is_some() {
+            self.tabs.cancel_pending_close();
+            cx.notify();
+        } else if self.show_find_bar {
+            self.show_find_bar = false;
+            self.editor_mut().set_find_query("");
+            cx.notify();
+        } else if !self.editor().selection.is_empty() {
+            let head = self.editor().selection.head;
+            self.editor_mut().move_to(head, false);
+            cx.notify();
+        }
+    }
+
+    // --- Mouse & Scroll Handling ---
+
+    fn on_editor_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.show_find_bar = false;
+
+        // 1. Ctrl+Click / Cmd+Click opens links in system browser.
+        if (event.modifiers.control || event.modifiers.platform)
+            && let Some(url) = self.layout_snapshot.link_at(event.position)
+        {
+            let _ = open::that_detached(url);
+            self.status_message = Some(format!("Opened {url}"));
+            cx.notify();
+            return;
+        }
+
+        // 2. Direct click on a rendered task checkbox toggles `[ ]` <-> `[x]`.
+        if let Some(bracket_byte) = self.layout_snapshot.checkbox_at(event.position)
+            && self.editor_mut().toggle_task_checkbox_at(bracket_byte)
+        {
+            self.after_edit(window, cx);
+            return;
+        }
+
+        // 3. Standard click / double-click / triple-click / Shift+click selection.
+        let now = Instant::now();
+        let is_multi = self
+            .last_click_time
+            .map(|t| now.saturating_duration_since(t) < Duration::from_millis(380))
+            .unwrap_or(false);
+        self.click_count = if is_multi {
+            (self.click_count % 3) + 1
+        } else {
+            1
+        };
+        self.last_click_time = Some(now);
+
+        if let Some(offset) = self.layout_snapshot.buffer_offset_for_point(event.position) {
+            self.is_selecting = true;
+            if event.modifiers.shift {
+                self.editor_mut().move_to(offset, true);
+            } else {
+                match self.click_count {
+                    2 => self.editor_mut().select_word_at(offset),
+                    3 => self.editor_mut().select_line_at(offset),
+                    _ => self.editor_mut().move_to(offset, false),
+                }
+            }
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn on_editor_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_selecting
+            && let Some(offset) = self.layout_snapshot.buffer_offset_for_point(event.position)
+        {
+            self.editor_mut().move_to(offset, true);
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn on_editor_mouse_up(
+        &mut self,
+        _: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.is_selecting = false;
+    }
+
+    fn on_scroll_wheel(
+        &mut self,
+        event: &ScrollEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta_y: f32 = match event.delta {
+            ScrollDelta::Pixels(p) => f32::from(p.y),
+            ScrollDelta::Lines(l) => l.y * (self.base_font_size * 2.4),
+        };
+        let max_scroll = self.layout_snapshot.max_scroll();
+        let scroll = &mut self.tabs.active_mut().scroll_y;
+        *scroll = (*scroll - delta_y).clamp(0.0, max_scroll);
+        cx.notify();
+    }
+
+    fn jump_to_byte(&mut self, byte_offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_mut().move_to(byte_offset, false);
+        window.focus(&self.focus_handle, cx);
+        let max_scroll = self.layout_snapshot.max_scroll();
+        if let Some(target_bounds) = self.layout_snapshot.bounds_for_buffer_offset(byte_offset) {
+            let vp_top: f32 = self.layout_snapshot.viewport_bounds.top().into();
+            let bt: f32 = target_bounds.top().into();
+            let delta = bt - (vp_top + 48.0);
+            let scroll = &mut self.tabs.active_mut().scroll_y;
+            *scroll = (*scroll + delta).clamp(0.0, max_scroll);
+        }
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+}
+
+impl Focusable for MarkWorkspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EntityInputHandler for MarkWorkspace {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let ed = self.editor();
+        let start = ed.buffer.utf16_to_byte(range_utf16.start);
+        let end = ed.buffer.utf16_to_byte(range_utf16.end);
+        actual_range.replace(ed.buffer.byte_to_utf16(start)..ed.buffer.byte_to_utf16(end));
+        Some(ed.buffer.slice(start..end))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let ed = self.editor();
+        let r = ed.selection.range();
+        Some(UTF16Selection {
+            range: ed.buffer.byte_to_utf16(r.start)..ed.buffer.byte_to_utf16(r.end),
+            reversed: ed.selection.is_reversed(),
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ed = self.editor_mut();
+        let start = ed.buffer.utf16_to_byte(range_utf16.start);
+        let end = ed.buffer.utf16_to_byte(range_utf16.end);
+        ed.selection = Selection::new(start, end);
+        self.after_selection_move(window, cx);
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.editor().buffer.len_utf16())
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let tab = self.tabs.active();
+        tab.marked_range.as_ref().map(|r| {
+            tab.editor.buffer.byte_to_utf16(r.start)..tab.editor.buffer.byte_to_utf16(r.end)
+        })
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.active_mut().marked_range = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show_find_bar {
+            if !new_text.contains('\n') {
+                let mut q = self.editor().find_query.clone();
+                q.push_str(new_text);
+                self.editor_mut().set_find_query(&q);
+                cx.notify();
+            }
+            return;
+        }
+
+        let tab = self.tabs.active_mut();
+        if let Some(r16) = range_utf16 {
+            let start = tab.editor.buffer.utf16_to_byte(r16.start);
+            let end = tab.editor.buffer.utf16_to_byte(r16.end);
+            tab.marked_range = None;
+            tab.editor
+                .replace_range_at(start..end, new_text, EditKind::InsertChar, Instant::now());
+        } else if let Some(marked) = tab.marked_range.take() {
+            tab.editor
+                .replace_range_at(marked, new_text, EditKind::InsertChar, Instant::now());
+        } else {
+            tab.editor.insert_text(new_text);
+        }
+        self.after_edit(window, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.tabs.active_mut();
+        let range = range_utf16
+            .as_ref()
+            .map(|r| {
+                tab.editor.buffer.utf16_to_byte(r.start)..tab.editor.buffer.utf16_to_byte(r.end)
+            })
+            .or_else(|| tab.marked_range.clone())
+            .unwrap_or_else(|| tab.editor.selection.range());
+
+        tab.editor
+            .replace_range_at(range.clone(), new_text, EditKind::InsertChar, Instant::now());
+
+        if new_text.is_empty() {
+            tab.marked_range = None;
+        } else {
+            tab.marked_range = Some(range.start..(range.start + new_text.len()));
+        }
+
+        if let Some(sel16) = new_selected_range_utf16 {
+            let base16 = tab.editor.buffer.byte_to_utf16(range.start);
+            let inserted16 = new_text.encode_utf16().count();
+            let s = tab
+                .editor
+                .buffer
+                .utf16_to_byte(base16 + sel16.start.min(inserted16));
+            let e = tab
+                .editor
+                .buffer
+                .utf16_to_byte(base16 + sel16.end.min(inserted16));
+            tab.editor.selection = Selection::new(s, e);
+        }
+
+        self.after_edit(window, cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let byte_start = self.editor().buffer.utf16_to_byte(range_utf16.start);
+        self.layout_snapshot.bounds_for_buffer_offset(byte_start)
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.bounds_for_range(range_utf16, bounds, window, cx)
+            .into_iter()
+            .collect()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let byte = self.layout_snapshot.buffer_offset_for_point(point)?;
+        Some(self.editor().buffer.byte_to_utf16(byte))
+    }
+}
+
+impl Render for MarkWorkspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_parsed();
+        let theme = Theme::for_mode(self.theme_mode);
+        let active_tab = self.tabs.active();
+        let title = active_tab.editor.display_title();
+        window.set_window_title(&format!("{title} — Mark"));
+        let decorations = window.window_decorations();
+        let controls = window.window_controls();
+        let is_maximized = window.is_maximized();
+        let can_save = active_tab.editor.is_dirty();
+        let can_undo = active_tab.editor.history.can_undo();
+        let can_redo = active_tab.editor.history.can_redo();
+        let (ln, col) = active_tab
+            .editor
+            .buffer
+            .line_col_1based(active_tab.editor.selection.head);
+        let words = active_tab.editor.buffer.word_count();
+        let chars = active_tab.editor.buffer.len_chars();
+        let zoom_pct = ((self.base_font_size / 16.0) * 100.0).round() as u32;
+        let outline_items = active_tab.parsed.outline.clone();
+        let active_line = active_tab
+            .editor
+            .buffer
+            .byte_to_line(active_tab.editor.selection.head);
+        let tab_count = self.tabs.len();
+        let active_tab_idx = self.tabs.active_index();
+        let tab_items: Vec<(usize, u64, String, bool)> = self
+            .tabs
+            .tabs()
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| (idx, t.id, t.tab_label(), t.editor.is_dirty()))
+            .collect();
+        let pending_close_info = self.tabs.pending_close_tab_id.and_then(|id| {
+            self.tabs
+                .find_by_id(id)
+                .map(|(_, t)| (id, t.tab_label()))
+        });
+        let find_query = active_tab.editor.find_query.clone();
+        let find_match_count = active_tab.editor.find_matches.len();
+        let find_active_match = active_tab.editor.active_match;
+
+        let status_hint = self
+            .status_message
+            .clone()
+            .unwrap_or_else(|| "Ctrl+T New Tab · Ctrl+W Close · Ctrl+Shift+E PDF".to_string());
+
+        let toolbar_btn = |label: &'static str, enabled: bool| {
+            div()
+                .px_2()
+                .py_0p5()
+                .rounded(px(5.0))
+                .text_size(px(12.5))
+                .font_family(SharedString::from(PROSE_FONT))
+                .text_color(if enabled {
+                    theme.text
+                } else {
+                    theme.syntax_marker
+                })
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.bg(theme.surface_hover))
+                })
+                .child(label)
+        };
+
+        // Sleek 34px Tab Strip
+        let tab_bar = div()
+            .h(px(34.0))
+            .w_full()
+            .px_2()
+            .pt_1()
+            .bg(theme.chrome_bg)
+            .border_b_1()
+            .border_color(theme.border)
+            .flex()
+            .flex_row()
+            .items_end()
+            .gap_1()
+            .overflow_hidden()
+            .children(tab_items.into_iter().map(|(idx, tab_id, label, is_dirty)| {
+                let is_active = idx == active_tab_idx;
+                div()
+                    .id(("doc-tab", tab_id))
+                    .h(px(29.0))
+                    .max_w(px(210.0))
+                    .pl_2p5()
+                    .pr_1p5()
+                    .rounded_t(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .border_t_2()
+                    .border_l_1()
+                    .border_r_1()
+                    .when(is_active, |d| {
+                        d.bg(theme.bg)
+                            .border_color(theme.border)
+                            .border_t_2()
+                            .border_color(theme.border)
+                    })
+                    .when(!is_active, |d| {
+                        d.bg(theme.surface.opacity(0.6))
+                            .border_color(transparent_black())
+                            .hover(move |s| s.bg(theme.surface_hover))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.select_tab_index(idx, window, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| {
+                            this.request_close_tab_by_id(tab_id, window, cx);
+                        }),
+                    )
+                    .when(is_active, |d| {
+                        // Subtle accent indicator dot on active tab
+                        d.child(div().size(px(6.0)).rounded(px(3.0)).bg(theme.accent))
+                    })
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(if is_active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if is_active {
+                                theme.heading
+                            } else {
+                                theme.muted
+                            })
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(label),
+                    )
+                    .when(is_dirty, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.accent)
+                                .child("•"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("tab-close", tab_id))
+                            .size(px(18.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.0))
+                            .text_color(theme.muted)
+                            .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.request_close_tab_by_id(tab_id, window, cx);
+                            }))
+                            .child("×"),
+                    )
+            }))
+            .child(
+                // Compact `+` New Tab button
+                div()
+                    .id("new-tab-btn")
+                    .size(px(26.0))
+                    .mb_0p5()
+                    .rounded(px(5.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(15.0))
+                    .text_color(theme.muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.new_file(&NewFile, window, cx);
+                    }))
+                    .child("+"),
+            );
+
+        // Unobtrusive inline confirmation banner when closing a tab with unsaved changes
+        let close_confirm_banner = pending_close_info.map(|(tab_id, tab_name)| {
+            div()
+                .w_full()
+                .px_4()
+                .py_1p5()
+                .bg(theme.surface)
+                .border_b_1()
+                .border_color(theme.accent.opacity(0.45))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.heading)
+                        .child(format!(
+                            "Save changes to \"{tab_name}\" before closing?"
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .id("confirm-save-close")
+                                .px_2p5()
+                                .py_0p5()
+                                .rounded(px(5.0))
+                                .bg(theme.accent)
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(white())
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_save_and_close(tab_id, window, cx);
+                                }))
+                                .child("Save"),
+                        )
+                        .child(
+                            div()
+                                .id("confirm-discard-close")
+                                .px_2p5()
+                                .py_0p5()
+                                .rounded(px(5.0))
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.bg)
+                                .text_size(px(12.0))
+                                .text_color(theme.math_error)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.surface_hover))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_discard_and_close(tab_id, window, cx);
+                                }))
+                                .child("Discard"),
+                        )
+                        .child(
+                            div()
+                                .id("confirm-cancel-close")
+                                .px_2p5()
+                                .py_0p5()
+                                .rounded(px(5.0))
+                                .text_size(px(12.0))
+                                .text_color(theme.muted)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.surface_hover).text_color(theme.text))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.tabs.cancel_pending_close();
+                                    cx.notify();
+                                }))
+                                .child("Cancel"),
+                        ),
+                )
+        });
+
+        // Compact MarkText-style formatting & action toolbar
+        let header = div()
+            .h(px(36.0))
+            .w_full()
+            .px_3()
+            .bg(theme.bg)
+            .border_b_1()
+            .border_color(theme.divider)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                // Left: Outline toggle, Open / Save / PDF
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(toolbar_btn("☰", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_outline(&ToggleOutline, window, cx);
+                        }),
+                    ))
+                    .child(toolbar_btn("Open", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.open_file(&OpenFile, window, cx);
+                        }),
+                    ))
+                    .child(toolbar_btn("Save", can_save).when(can_save, |d| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.save_file(&SaveFile, window, cx);
+                            }),
+                        )
+                    }))
+                    .child(toolbar_btn("PDF", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.export_pdf(&ExportPdf, window, cx);
+                        }),
+                    )),
+            )
+            .child(
+                // Center: Quick format pills
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(toolbar_btn("H1", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.heading_1(&Heading1, w, cx)),
+                    ))
+                    .child(toolbar_btn("H2", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.heading_2(&Heading2, w, cx)),
+                    ))
+                    .child(
+                        toolbar_btn("B", true)
+                            .font_weight(FontWeight::BOLD)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, w, cx| {
+                                    this.toggle_bold(&ToggleBold, w, cx);
+                                }),
+                            ),
+                    )
+                    .child(toolbar_btn("I", true).italic().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.toggle_italic(&ToggleItalic, w, cx)),
+                    ))
+                    .child(
+                        toolbar_btn("<>", true)
+                            .font_family(SharedString::from(MONO_FONT))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, w, cx| {
+                                    this.toggle_inline_code(&ToggleInlineCode, w, cx);
+                                }),
+                            ),
+                    )
+                    .child(toolbar_btn("∑ Math", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| {
+                            this.insert_math_block(&InsertMathBlock, w, cx);
+                        }),
+                    ))
+                    .child(toolbar_btn("Diagram", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| {
+                            this.insert_mermaid(&InsertMermaid, w, cx);
+                        }),
+                    ))
+                    .child(toolbar_btn("Table", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.insert_table(&InsertTable, w, cx)),
+                    )),
+            )
+            .child(
+                // Right: Undo, Redo, Find, Theme
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(toolbar_btn("↶ Undo", can_undo).when(can_undo, |d| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.undo(&Undo, w, cx)),
+                        )
+                    }))
+                    .child(toolbar_btn("↷ Redo", can_redo).when(can_redo, |d| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.redo(&Redo, w, cx)),
+                        )
+                    }))
+                    .child(toolbar_btn("Find", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.toggle_find(&ToggleFind, w, cx)),
+                    ))
+                    .child(
+                        toolbar_btn(
+                            if self.theme_mode.is_dark() {
+                                "☀ Light"
+                            } else {
+                                "☾ Dark"
+                            },
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.toggle_theme(&ToggleTheme, w, cx)),
+                        ),
+                    ),
+            );
+
+        // Optional Find bar
+        let find_bar = self.show_find_bar.then(|| {
+            let pos_label = if find_query.is_empty() {
+                "Type to search…".to_string()
+            } else if find_match_count == 0 {
+                "No matches".to_string()
+            } else {
+                format!(
+                    "{} / {}",
+                    find_active_match.map(|i| i + 1).unwrap_or(1),
+                    find_match_count
+                )
+            };
+            div()
+                .w_full()
+                .px_4()
+                .py_1p5()
+                .bg(theme.surface)
+                .border_b_1()
+                .border_color(theme.border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.muted)
+                                .child("Find:"),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(220.0))
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(4.0))
+                                .bg(theme.bg)
+                                .border_1()
+                                .border_color(theme.accent)
+                                .text_size(px(13.0))
+                                .font_family(SharedString::from(MONO_FONT))
+                                .text_color(theme.text)
+                                .child(if find_query.is_empty() {
+                                    " ".to_string()
+                                } else {
+                                    find_query
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.muted)
+                                .child(pos_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(toolbar_btn("Prev", find_match_count > 0).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.find_prev(&FindPrev, w, cx)),
+                        ))
+                        .child(toolbar_btn("Next", find_match_count > 0).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.find_next(&FindNext, w, cx)),
+                        ))
+                        .child(toolbar_btn("✕", true).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.escape(&Escape, w, cx)),
+                        )),
+                )
+        });
+
+        // Optional Outline / TOC sidebar
+        let outline_sidebar = self.show_outline.then(|| {
+            div()
+                .w(px(230.0))
+                .h_full()
+                .bg(theme.chrome_bg)
+                .border_r_1()
+                .border_color(theme.border)
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted)
+                        .pb_2()
+                        .child("OUTLINE"),
+                )
+                .children(if outline_items.is_empty() {
+                    vec![
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.syntax_marker)
+                            .italic()
+                            .child("No headings yet")
+                            .into_any_element(),
+                    ]
+                } else {
+                    outline_items
+                        .into_iter()
+                        .map(|item| {
+                            let indent = ((item.level.saturating_sub(1)) as f32) * 12.0;
+                            let is_active = item.line_idx == active_line;
+                            let target_byte = item.byte_offset;
+                            div()
+                                .pl(px(indent + 6.0))
+                                .pr_2()
+                                .py_1()
+                                .rounded(px(5.0))
+                                .text_size(px(12.5))
+                                .text_color(if is_active {
+                                    theme.accent
+                                } else {
+                                    theme.text
+                                })
+                                .when(is_active, |d| {
+                                    d.bg(theme.surface).font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.surface_hover))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, w, cx| {
+                                        this.jump_to_byte(target_byte, w, cx);
+                                    }),
+                                )
+                                .child(if item.title.is_empty() {
+                                    "(Untitled)".to_string()
+                                } else {
+                                    item.title
+                                })
+                                .into_any_element()
+                        })
+                        .collect()
+                })
+        });
+
+        // Bottom subtle status bar
+        let status_bar = div()
+            .h(px(26.0))
+            .w_full()
+            .px_3()
+            .bg(theme.chrome_bg)
+            .border_t_1()
+            .border_color(theme.border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .text_size(px(11.5))
+            .text_color(theme.muted)
+            .child(format!(
+                "Ln {ln}, Col {col}   ·   {words} words   ·   {chars} chars   ·   {tab_count} {}",
+                if tab_count == 1 { "tab" } else { "tabs" }
+            ))
+            .child(format!(
+                "{status_hint}   ·   {zoom_pct}%   ·   Markdown + LaTeX"
+            ));
+
+        // Native-feeling client-side Titlebar (with drag-to-move, double-click maximize,
+        // right-click window menu, and Minimize / Maximize / Close buttons).
+        let titlebar = matches!(decorations, Decorations::Client { .. }).then(|| {
+            let max_glyph = if is_maximized { "❐" } else { "□" };
+            let win_btn = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
+                div()
+                    .id(id)
+                    .w(px(36.0))
+                    .h(px(28.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.5))
+                    .text_color(theme.muted)
+                    .cursor_pointer()
+                    .window_control_area(area)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(glyph)
+            };
+
+            div()
+                .id("window-titlebar")
+                .h(px(34.0))
+                .w_full()
+                .pl_3()
+                .pr_1p5()
+                .bg(theme.chrome_bg)
+                .border_b_1()
+                .border_color(theme.divider)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .window_control_area(WindowControlArea::Drag)
+                .on_mouse_down(MouseButton::Left, |event, window, _cx| {
+                    if event.click_count >= 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, |event, window, _cx| {
+                    window.show_window_menu(event.position);
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().size(px(10.0)).rounded(px(3.0)).bg(theme.accent))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.heading)
+                                .child("Mark"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.muted)
+                                .child(format!("— {title}")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_0p5()
+                        .when(controls.minimize, |d| {
+                            d.child(
+                                win_btn("win-min", "─", WindowControlArea::Min)
+                                    .hover(move |s| s.bg(theme.surface_hover).text_color(theme.text))
+                                    .on_click(|_, window, _| {
+                                        window.minimize_window();
+                                    }),
+                            )
+                        })
+                        .when(controls.maximize, |d| {
+                            d.child(
+                                win_btn("win-max", max_glyph, WindowControlArea::Max)
+                                    .hover(move |s| s.bg(theme.surface_hover).text_color(theme.text))
+                                    .on_click(|_, window, _| {
+                                        window.zoom_window();
+                                    }),
+                            )
+                        })
+                        .child(
+                            win_btn("win-close", "✕", WindowControlArea::Close)
+                                .hover(|s| s.bg(rgb(0xe11d48)).text_color(white()))
+                                .on_click(|_, window, _| {
+                                    window.remove_window();
+                                }),
+                        ),
+                )
+        });
+
+        let workspace_content = div()
+            .key_context("MarkEditor")
+            .track_focus(&self.focus_handle(cx))
+            .font_family(SharedString::from(PROSE_FONT))
+            .bg(theme.bg)
+            .text_color(theme.text)
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .cursor(CursorStyle::Arrow)
+            // Bind all actions
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::delete_word_backward))
+            .on_action(cx.listener(Self::delete_word_forward))
+            .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::shift_tab))
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::home))
+            .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::doc_start))
+            .on_action(cx.listener(Self::doc_end))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::toggle_bold))
+            .on_action(cx.listener(Self::toggle_italic))
+            .on_action(cx.listener(Self::toggle_strike))
+            .on_action(cx.listener(Self::toggle_inline_code))
+            .on_action(cx.listener(Self::toggle_inline_math))
+            .on_action(cx.listener(Self::insert_link))
+            .on_action(cx.listener(Self::insert_code_block))
+            .on_action(cx.listener(Self::insert_math_block))
+            .on_action(cx.listener(Self::insert_mermaid))
+            .on_action(cx.listener(Self::insert_table))
+            .on_action(cx.listener(Self::insert_hr))
+            .on_action(cx.listener(Self::heading_1))
+            .on_action(cx.listener(Self::heading_2))
+            .on_action(cx.listener(Self::heading_3))
+            .on_action(cx.listener(Self::heading_4))
+            .on_action(cx.listener(Self::heading_5))
+            .on_action(cx.listener(Self::heading_6))
+            .on_action(cx.listener(Self::paragraph))
+            .on_action(cx.listener(Self::toggle_blockquote))
+            .on_action(cx.listener(Self::toggle_bullet_list))
+            .on_action(cx.listener(Self::toggle_ordered_list))
+            .on_action(cx.listener(Self::toggle_task_list))
+            .on_action(cx.listener(Self::new_file))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::save_file))
+            .on_action(cx.listener(Self::save_file_as))
+            .on_action(cx.listener(Self::export_pdf))
+            .on_action(cx.listener(Self::close_tab_action))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::prev_tab))
+            .on_action(cx.listener(Self::select_tab_1))
+            .on_action(cx.listener(Self::select_tab_2))
+            .on_action(cx.listener(Self::select_tab_3))
+            .on_action(cx.listener(Self::select_tab_4))
+            .on_action(cx.listener(Self::select_tab_5))
+            .on_action(cx.listener(Self::select_tab_6))
+            .on_action(cx.listener(Self::select_tab_7))
+            .on_action(cx.listener(Self::select_tab_8))
+            .on_action(cx.listener(Self::select_tab_9))
+            .on_action(cx.listener(Self::toggle_theme))
+            .on_action(cx.listener(Self::toggle_outline))
+            .on_action(cx.listener(Self::toggle_find))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_prev))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::zoom_reset))
+            .on_action(cx.listener(Self::escape))
+            .children(titlebar)
+            .child(tab_bar)
+            .children(close_confirm_banner)
+            .child(header)
+            .children(find_bar)
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .children(outline_sidebar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .bg(theme.bg)
+                            .cursor(CursorStyle::IBeam)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(Self::on_editor_mouse_down),
+                            )
+                            .on_mouse_move(cx.listener(Self::on_editor_mouse_move))
+                            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(Self::on_editor_mouse_up),
+                            )
+                            .on_scroll(cx.listener(Self::on_scroll_wheel))
+                            .child(MarkdownEditorElement {
+                                workspace: cx.entity(),
+                            }),
+                    ),
+            )
+            .child(status_bar);
+
+        // Client-side window chrome (shadow, rounding, and 8-direction resize edges on Wayland).
+        let shadow_size = px(8.0);
+        let rounding = px(10.0);
+        let border_size = px(1.0);
+
+        match decorations {
+            Decorations::Server => div()
+                .id("window-backdrop")
+                .size_full()
+                .child(workspace_content),
+            Decorations::Client { tiling } => {
+                if tiling.is_tiled() || is_maximized {
+                    window.set_client_inset(px(0.0));
+                } else {
+                    window.set_client_inset(shadow_size);
+                }
+                let inset = if tiling.is_tiled() || is_maximized {
+                    px(0.0)
+                } else {
+                    shadow_size
+                };
+
+                div()
+                    .id("window-backdrop")
+                    .bg(transparent_black())
+                    .size_full()
+                    .when(!tiling.top && !is_maximized, |d| d.pt(inset))
+                    .when(!tiling.bottom && !is_maximized, |d| d.pb(inset))
+                    .when(!tiling.left && !is_maximized, |d| d.pl(inset))
+                    .when(!tiling.right && !is_maximized, |d| d.pr(inset))
+                    .child(
+                        canvas(
+                            |_bounds, window, _cx| {
+                                window.insert_hitbox(
+                                    Bounds::new(
+                                        point(px(0.0), px(0.0)),
+                                        window.window_bounds().get_bounds().size,
+                                    ),
+                                    HitboxBehavior::Normal,
+                                )
+                            },
+                            move |_bounds, hitbox, window, _cx| {
+                                if is_maximized {
+                                    return;
+                                }
+                                let mouse = window.mouse_position();
+                                let win_size = window.window_bounds().get_bounds().size;
+                                let Some(edge) = resize_edge(mouse, shadow_size, win_size) else {
+                                    return;
+                                };
+                                window.set_cursor_style(
+                                    match edge {
+                                        ResizeEdge::Top | ResizeEdge::Bottom => {
+                                            CursorStyle::ResizeUpDown
+                                        }
+                                        ResizeEdge::Left | ResizeEdge::Right => {
+                                            CursorStyle::ResizeLeftRight
+                                        }
+                                        ResizeEdge::TopLeft | ResizeEdge::BottomRight => {
+                                            CursorStyle::ResizeUpLeftDownRight
+                                        }
+                                        ResizeEdge::TopRight | ResizeEdge::BottomLeft => {
+                                            CursorStyle::ResizeUpRightDownLeft
+                                        }
+                                    },
+                                    &hitbox,
+                                );
+                            },
+                        )
+                        .size_full()
+                        .absolute(),
+                    )
+                    .on_mouse_move(|_e, window, _cx| window.refresh())
+                    .on_mouse_down(MouseButton::Left, move |e, window, _cx| {
+                        if is_maximized {
+                            return;
+                        }
+                        let win_size = window.window_bounds().get_bounds().size;
+                        if let Some(edge) = resize_edge(e.position, shadow_size, win_size) {
+                            window.start_window_resize(edge);
+                        }
+                    })
+                    .child(
+                        workspace_content
+                            .on_mouse_move(|_e, _, cx| cx.stop_propagation())
+                            .border_color(theme.border)
+                            .when(!(tiling.top || tiling.left || is_maximized), |d| {
+                                d.rounded_tl(rounding)
+                            })
+                            .when(!(tiling.top || tiling.right || is_maximized), |d| {
+                                d.rounded_tr(rounding)
+                            })
+                            .when(!(tiling.bottom || tiling.left || is_maximized), |d| {
+                                d.rounded_bl(rounding)
+                            })
+                            .when(!(tiling.bottom || tiling.right || is_maximized), |d| {
+                                d.rounded_br(rounding)
+                            })
+                            .when(!tiling.top && !is_maximized, |d| d.border_t(border_size))
+                            .when(!tiling.bottom && !is_maximized, |d| d.border_b(border_size))
+                            .when(!tiling.left && !is_maximized, |d| d.border_l(border_size))
+                            .when(!tiling.right && !is_maximized, |d| d.border_r(border_size))
+                            .when(!tiling.is_tiled() && !is_maximized, |d| {
+                                d.shadow(vec![
+                                    BoxShadow::new(
+                                        px(0.0),
+                                        px(2.0),
+                                        Hsla {
+                                            h: 0.0,
+                                            s: 0.0,
+                                            l: 0.0,
+                                            a: 0.28,
+                                        },
+                                    )
+                                    .blur_radius(shadow_size),
+                                ])
+                            }),
+                    )
+            }
+        }
+    }
+}
+
+fn resize_edge(pos: Point<Pixels>, shadow_size: Pixels, size: Size<Pixels>) -> Option<ResizeEdge> {
+    let edge = if pos.y < shadow_size && pos.x < shadow_size {
+        ResizeEdge::TopLeft
+    } else if pos.y < shadow_size && pos.x > size.width - shadow_size {
+        ResizeEdge::TopRight
+    } else if pos.y < shadow_size {
+        ResizeEdge::Top
+    } else if pos.y > size.height - shadow_size && pos.x < shadow_size {
+        ResizeEdge::BottomLeft
+    } else if pos.y > size.height - shadow_size && pos.x > size.width - shadow_size {
+        ResizeEdge::BottomRight
+    } else if pos.y > size.height - shadow_size {
+        ResizeEdge::Bottom
+    } else if pos.x < shadow_size {
+        ResizeEdge::Left
+    } else if pos.x > size.width - shadow_size {
+        ResizeEdge::Right
+    } else {
+        return None;
+    };
+    Some(edge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_key_bindings;
+
+    #[test]
+    fn all_default_key_bindings_parse_cleanly() {
+        let bindings = default_key_bindings();
+        assert!(!bindings.is_empty());
+    }
+}

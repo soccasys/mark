@@ -1,0 +1,128 @@
+# Testing Strategy & Test Plan
+
+## 1. Testing Strategy
+
+Because Mark cleanly separates its headless Rust core (`editor`, `markdown`, `math`) from the GPUI rendering shell (`ui`), nearly all high-risk correctness logic—UTF-8 rope editing, undo/redo invariants, Markdown parsing, bidirectional offset projection, and real LaTeX → Typst → RGBA rasterization—is verified automatically via fast, deterministic `cargo test` integration suites with **zero display server or GPU dependency**.
+
+### Testing Pyramid
+
+```text
+          ┌───────────────────────────────────────┐
+          │   Manual / Interactive GPUI QA        │  Visual polish, HiDPI,
+          │   (Real Window, Mouse, IME, Scroll)   │  scrolling, file dialogs
+          ├───────────────────────────────────────┤
+          │   Integration Suites (tests/*.rs)     │  Real mitex+typst,
+          │   • editor_history.rs                 │  pulldown-cmark, syntect,
+          │   • markdown_projection.rs            │  250-step undo/redo fuzz
+          │   • math_rendering.rs                 │
+          ├───────────────────────────────────────┤
+          │   Core Invariant & Property Checks    │  UTF-8 char boundaries,
+          │   (Embedded in integration suites)    │  zero-gap lines, monotonic
+          │                                       │  display <-> buffer maps
+          └───────────────────────────────────────┘
+```
+
+---
+
+## 2. Automated Test Suites
+
+Run all automated tests with:
+
+```bash
+cargo test
+```
+
+### 2.1 Editor & Undo/Redo Suite (`tests/editor_history.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `buffer_normalizes_crlf_and_handles_unicode` | `\r\n` / `\r` normalization to `\n`, line indexing, and exact UTF-8 ↔ UTF-16 round-tripping across accented Latin and astral emoji (`👋`, `🌍`). |
+| `undo_redo_coalesces_typing_and_breaks_on_whitespace_or_timeout` | Rapid typing coalesces into word-level undo chunks; whitespace breaks coalescing; step-by-step Undo and Redo restore exact buffer text and cursor positions. |
+| `dirty_state_tracks_saved_revision_across_undo_redo` | Saving clears dirty; subsequent edits set dirty; undoing back to saved revision clears dirty; undoing past it sets dirty; redoing back clears dirty; file reload matches disk byte-for-byte. |
+| `formatting_commands_and_undo_work_cleanly` | Bold wrap/unwrap toggle, Heading H1 → H2 → toggle-off paragraph, clickable task checkbox `[ ]` ↔ `[x]` toggle, and undoability of each action. |
+| `smart_enter_continues_and_exits_lists_and_quotes` | Ordered list auto-increment (`1.` → `2.`), exiting list on empty item, task list continuation (`- [x]` → `- [ ]`), and blockquote continuation (`> `). |
+| `find_and_replace_all_is_single_undoable_transaction` | Case-insensitive multi-match search, atomic `replace_all`, single-step Undo restoring original casing, and Redo. |
+| `randomized_undo_redo_invariant_stress_test` | Deterministic 250-operation fuzz test mixing typing, Unicode/emoji, backspaces, deletes, random cursor jumps, selections, bold toggles, and heading changes across random timestamps. Verifies UTF-8 char-boundary safety after every step, full unwind to exact initial text, and full redo to exact final text & selection. |
+
+### 2.2 Markdown Parsing & Projection Suite (`tests/markdown_projection.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `parses_welcome_document_with_zero_line_gaps` | Parses `samples/welcome.md` and asserts **zero gaps and zero overlaps** across `0..buffer.line_count()`, plus detection of headings, outline items, blockquotes, task/ordered lists, Rust code blocks, display math, inline math, links, tables, thematic breaks, and footnotes. |
+| `parses_gfm_table_alignments_and_rows` | Verifies Left/Center/Right column alignments, header row flag, and exact cell extraction on GFM tables. |
+| `projection_hides_syntax_when_unfocused_and_reveals_when_focused` | Verifies delimiters (`**`, `*`, `` ` ``, `[...](url)`) hide when cursor is outside the span, and reveal ONLY for the span touched by the cursor while sibling spans remain hidden. |
+| `projection_inline_math_slots_and_utf8_byte_mapping_invariants` | Verifies collapsed inline math reserves NBSP slots, focused inline math reveals `$...$`, and every `display_text` char boundary maps monotonically to a valid UTF-8 buffer char boundary across accented characters and emoji. |
+| `syntax_highlighter_highlights_rust_code` | Verifies `syntect` produces non-empty highlight spans for Rust code in both Light and Dark themes. |
+
+### 2.3 LaTeX / MiTeX + Typst Math Suite (`tests/math_rendering.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `mitex_converts_common_latex_expressions` | Verifies `mitex::convert_math` succeeds on Euler's identity, quadratic formula, Gaussian integral, matrices, and summations. |
+| `typst_renders_display_and_inline_math_with_visible_ink` | End-to-end `mitex` → `typst::compile` → `typst_render::render` → `rendered_math_to_gpui` across 9 representative inline and display equations (`e^{i\pi}+1=0`, `\frac`, `\sqrt`, `\sqrt[3]`, `\int`, `\mathbf`, `pmatrix`, `bmatrix`, `cases` + `\text{if }`, `\sum` + `\mathbb{N}`, `\binom`, `\mathcal`, `\mathfrak`). Asserts non-trivial pixel dimensions, valid RGBA byte length, visible non-transparent ink pixels, and BGRA `RenderImage` conversion. |
+| `hidpi_scale_factor_scales_pixel_dimensions` | Verifies `2.0` scale factor produces ~2× pixel dimensions while keeping logical display dimensions constant. |
+| `empty_math_returns_clean_error_without_panicking` | Verifies blank/whitespace LaTeX returns a clean `Err` rather than panicking. |
+| `math_cache_tracks_hits_misses_and_evicts_at_capacity` | Verifies cache hit/miss counters, whitespace normalization in cache keys, and bounded eviction at capacity. |
+
+### 2.4 Typst PDF Export Suite (`tests/pdf_export.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `exports_welcome_showcase_document_to_valid_pdf` | Converts `samples/welcome.md` end-to-end via `pulldown-cmark` → `mitex` → `typst` → `typst-pdf` and asserts valid `%PDF-` header, `%%EOF` trailer, and embedded font/math payload size. |
+| `exports_edge_cases_special_chars_broken_math_and_local_image_to_pdf` | Exercises Typst-reserved prose characters (`# $ * _ @ < > [ ] \ ~ /`), nested task/ordered lists, fenced code containing triple backticks, GFM tables with inline math, footnotes, a real local PNG image, and intentionally invalid LaTeX (verifying graceful fallback without aborting export). |
+
+### 2.5 Multi-Document Tab Suite (`tests/tab_management.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `multiple_tabs_maintain_independent_buffers_outlines_scroll_and_undo_history` | Independent buffers, parsed outlines, scroll offsets, and undo stacks across simultaneous tabs. |
+| `open_file_reuses_pristine_untitled_and_avoids_duplicates` | Opening into an untouched untitled tab replaces it cleanly; opening a second file opens a new tab; re-opening an already-open file focuses its existing tab. |
+| `closing_dirty_tab_requests_confirmation_and_closing_last_tab_spawns_fresh_untitled` | Closing an unsaved tab switches to it and triggers `NeedsConfirmation`; Cancel keeps it; Discard removes it; closing the last remaining tab creates a fresh untitled tab. |
+| `tab_cycling_wraps_around_cleanly` | `next_tab()` / `prev_tab()` wrap cleanly across open tabs. |
+
+### 2.6 Mermaid Diagram Suite (`tests/mermaid_rendering.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `parses_mermaid_fenced_blocks_as_dedicated_visual_blocks` | Verifies ```` ```mermaid ```` fences parse into `VisualBlockKind::Mermaid` with exact diagram body. |
+| `renders_multiple_mermaid_diagram_types_to_svg_and_gpui_bitmaps` | End-to-end rendering of Flowchart, Sequence, State, Class, and Pie diagrams in both Light and Dark themes to SVG, HiDPI premultiplied RGBA bitmaps with visible ink, and BGRA GPUI `RenderImage`s. |
+| `mermaid_cache_tracks_hits_misses_and_bounds_capacity` | Verifies hit/miss tracking, whitespace normalization, and bounded eviction. |
+| `empty_mermaid_returns_clean_error` | Verifies blank diagram input returns an error cleanly. |
+| `mermaid_diagrams_export_cleanly_to_typst_pdf` | Verifies Mermaid blocks embed as vector SVG inside Typst-generated PDFs. |
+
+---
+
+## 3. Core Invariants
+
+Every change to Mark must preserve these five invariants:
+
+1. **UTF-8 Boundary Safety:** `Selection::anchor`, `Selection::head`, and every `ProjectedLine::display_to_buffer` output must always lie on a valid UTF-8 character boundary within `0..=buffer.len_bytes()`.
+2. **Zero-Gap Line Partitioning:** `ParsedDocument::blocks` must partition `0..buffer.line_count()` contiguously with no gaps and no overlaps for *any* arbitrary text input.
+3. **Lossless Undo/Redo Reversibility:** For any sequence of commands `C_1..C_n`, undoing all transactions must reproduce the exact initial buffer byte-for-byte, and redoing all transactions must reproduce the exact final buffer and selection.
+4. **Non-Panicking Partial Syntax:** Mid-typed, incomplete, or invalid Markdown/LaTeX (unclosed `**`, unclosed ```` ``` ````, unclosed `$$`, `\frac{1}{`) must never panic the parser, projector, or math renderer.
+5. **Monotonic Projection Maps:** `display_to_buffer` and `buffer_to_display` must be monotonically non-decreasing across every line.
+
+---
+
+## 4. Manual Interactive QA Checklist
+
+Run `cargo run` (opens `samples/welcome.md`) and verify:
+
+- [ ] **Typography & Fonts:** Body renders in crisp Open Sans, headings scale cleanly with H1/H2 bottom rules, code renders in JetBrains Mono, and the column stays centered at ~780px as the window resizes.
+- [ ] **Live Preview Reveal:** Clicking into `**bold**`, `*italic*`, `` `code` ``, or `[link](url)` reveals muted syntax delimiters; moving away hides them cleanly.
+- [ ] **Inline & Display Math:** Euler's identity and the quadratic formula render inline inside prose; clicking a display equation opens the source editor + live-updating Typst preview; editing `\sqrt{\pi}` updates the preview live; pressing `Ctrl+Z` reverts it.
+- [ ] **Interactive Task Checkboxes:** Clicking `- [ ]` toggles to checked blue box with `✓`; pressing `Ctrl+Z` unchecks it.
+- [ ] **GFM Tables:** Table renders with shaded header and column alignment when unfocused; clicking it reveals editable source + live table preview below.
+- [ ] **Outline Sidebar:** Clicking headings in the left Outline jumps and scrolls smoothly to that heading; `Ctrl+\` toggles sidebar visibility.
+- [ ] **Find Bar:** `Ctrl+F` opens find bar, typing highlights all matches, `Enter` cycles matches, `Esc` closes and returns focus to the editor.
+- [ ] **Themes & Zoom:** `Ctrl+Shift+D` switches cleanly between Light and Dark themes (including code highlighting and math foreground ink color); `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` scales fonts and math cleanly.
+- [ ] **File I/O & Dirty State:** Editing appends `•` to filename; `Ctrl+Z` back to original clears `•`; `Ctrl+S` saves cleanly via native dialog.
+- [ ] **Dead Keys / IME:** Typing accented characters (e.g., `é`, `à`, `ü`) works via system IME without corrupting offsets.
+
+---
+
+## 5. Planned Test Expansion
+
+- **Headless GPUI UI Tests:** Enable GPUI's `test-support` feature (`gpui::TestAppContext`) to automate end-to-end keystroke dispatch, mouse click hit-testing on `MarkdownEditorElement`, and find-bar focus transitions in CI.
+- **Performance Benchmarks (`criterion`):** Track parsing latency, projection throughput, and cold/warm math rendering latency on 1,000-line and 10,000-line documents.
+- **Snapshot Tests:** Add golden visual checksums for key rendered LaTeX equations to guard against Typst/MiTeX regression on upgrades.
