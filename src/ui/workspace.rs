@@ -12,7 +12,9 @@ use gpui::{
 };
 
 use crate::diagram::{MermaidCache, MermaidCacheKey};
-use crate::editor::{CloseTabOutcome, EditKind, EditorCore, Selection, TabManager};
+use crate::editor::{
+    CloseTabOutcome, DiskPollEvent, EditKind, EditorCore, ExternalChange, Selection, TabManager,
+};
 use crate::export::{PdfExportOptions, export_markdown_to_pdf_file};
 use crate::math::{MathCache, MathCacheKey};
 
@@ -249,14 +251,46 @@ pub struct MarkWorkspace {
 }
 
 impl MarkWorkspace {
-    pub fn new(initial_text: &str, file_path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        Self::from_documents(vec![(initial_text.to_string(), file_path)], cx)
+    pub fn new(
+        initial_text: &str,
+        file_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::from_documents(vec![(initial_text.to_string(), file_path)], window, cx)
     }
 
     pub fn from_documents(
         docs: Vec<(String, Option<PathBuf>)>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Check open files immediately whenever the user Alt-Tabs back to Mark.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.poll_external_changes(cx);
+            }
+        })
+        .detach();
+
+        // Lightweight periodic poll (every 1.5s) for live side-by-side file changes.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let still_alive = this
+                    .update(cx, |ws, cx| {
+                        ws.poll_external_changes(cx);
+                    })
+                    .is_ok();
+                if !still_alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         Self {
             tabs: TabManager::from_documents(docs),
             focus_handle: cx.focus_handle(),
@@ -274,6 +308,61 @@ impl MarkWorkspace {
             mermaid_cache: MermaidCache::default(),
             ui_mermaid_images: HashMap::new(),
             status_message: None,
+        }
+    }
+
+    fn poll_external_changes(&mut self, cx: &mut Context<Self>) {
+        let events = self.tabs.poll_disk_changes();
+        if events.is_empty() {
+            return;
+        }
+        let active_id = self.tabs.active().id;
+        for ev in events {
+            match ev {
+                DiskPollEvent::AutoReloaded { tab_id, label } => {
+                    if tab_id == active_id {
+                        self.status_message = Some(format!("Reloaded {label} from disk"));
+                    }
+                }
+                DiskPollEvent::Conflict { tab_id, label } => {
+                    if tab_id == active_id {
+                        self.status_message = Some(format!("{label} changed on disk"));
+                    }
+                }
+                DiskPollEvent::Deleted { tab_id, label } => {
+                    if tab_id == active_id {
+                        self.status_message = Some(format!("{label} was removed from disk"));
+                    }
+                }
+            }
+        }
+        self.ensure_parsed();
+        cx.notify();
+    }
+
+    fn reload_tab_from_disk(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.tabs.reload_tab_from_disk(tab_id) {
+            Ok(true) => {
+                let label = self
+                    .tabs
+                    .find_by_id(tab_id)
+                    .map(|(_, t)| t.tab_label())
+                    .unwrap_or_else(|| "file".to_string());
+                self.ensure_parsed();
+                self.status_message = Some(format!("Reloaded {label} from disk"));
+                window.notify_text_input_changed(&self.focus_handle);
+                cx.notify();
+            }
+            Ok(false) => {}
+            Err(e) => {
+                self.status_message = Some(format!("Reload failed: {e}"));
+                cx.notify();
+            }
         }
     }
 
@@ -924,6 +1013,7 @@ impl MarkWorkspace {
         if self.editor().file_path.is_some() {
             match self.editor_mut().save_to_file(None) {
                 Ok(p) => {
+                    self.tabs.active_mut().refresh_disk_fingerprint();
                     self.status_message = Some(format!(
                         "Saved {}",
                         p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
@@ -963,6 +1053,7 @@ impl MarkWorkspace {
                     if let Some((_, tab)) = ws.tabs.find_by_id_mut(active_id) {
                         match tab.editor.save_to_file(Some(path)) {
                             Ok(p) => {
+                                tab.refresh_disk_fingerprint();
                                 ws.status_message = Some(format!(
                                     "Saved {}",
                                     p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
@@ -1454,13 +1545,24 @@ impl Render for MarkWorkspace {
             .byte_to_line(active_tab.editor.selection.head);
         let tab_count = self.tabs.len();
         let active_tab_idx = self.tabs.active_index();
-        let tab_items: Vec<(usize, u64, String, bool)> = self
+        let tab_items: Vec<(usize, u64, String, bool, bool)> = self
             .tabs
             .tabs()
             .iter()
             .enumerate()
-            .map(|(idx, t)| (idx, t.id, t.tab_label(), t.editor.is_dirty()))
+            .map(|(idx, t)| {
+                (
+                    idx,
+                    t.id,
+                    t.tab_label(),
+                    t.editor.is_dirty(),
+                    t.external_change.is_some(),
+                )
+            })
             .collect();
+        let active_external_change = active_tab
+            .external_change
+            .map(|kind| (active_tab.id, active_tab.tab_label(), kind));
         let pending_close_info = self.tabs.pending_close_tab_id.and_then(|id| {
             self.tabs
                 .find_by_id(id)
@@ -1508,95 +1610,110 @@ impl Render for MarkWorkspace {
             .items_end()
             .gap_1()
             .overflow_hidden()
-            .children(tab_items.into_iter().map(|(idx, tab_id, label, is_dirty)| {
-                let is_active = idx == active_tab_idx;
-                div()
-                    .id(("doc-tab", tab_id))
-                    .h(px(29.0))
-                    .max_w(px(210.0))
-                    .pl_2p5()
-                    .pr_1p5()
-                    .rounded_t(px(6.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .cursor_pointer()
-                    .border_t_2()
-                    .border_l_1()
-                    .border_r_1()
-                    .when(is_active, |d| {
-                        d.bg(theme.bg)
-                            .border_color(theme.border)
-                            .border_t_2()
-                            .border_color(theme.border)
-                    })
-                    .when(!is_active, |d| {
-                        d.bg(theme.surface.opacity(0.6))
-                            .border_color(transparent_black())
-                            .hover(move |s| s.bg(theme.surface_hover))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.select_tab_index(idx, window, cx);
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _, window, cx| {
-                            this.request_close_tab_by_id(tab_id, window, cx);
-                        }),
-                    )
-                    .when(is_active, |d| {
-                        // Subtle accent indicator dot on active tab
-                        d.child(div().size(px(6.0)).rounded(px(3.0)).bg(theme.accent))
-                    })
-                    .child(
+            .children(
+                tab_items
+                    .into_iter()
+                    .map(|(idx, tab_id, label, is_dirty, has_ext_change)| {
+                        let is_active = idx == active_tab_idx;
                         div()
-                            .text_size(px(12.0))
-                            .font_weight(if is_active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if is_active {
-                                theme.heading
-                            } else {
-                                theme.muted
-                            })
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(label),
-                    )
-                    .when(is_dirty, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.accent)
-                                .child("•"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id(("tab-close", tab_id))
-                            .size(px(18.0))
-                            .rounded(px(4.0))
+                            .id(("doc-tab", tab_id))
+                            .h(px(29.0))
+                            .max_w(px(210.0))
+                            .pl_2p5()
+                            .pr_1p5()
+                            .rounded_t(px(6.0))
                             .flex()
+                            .flex_row()
                             .items_center()
-                            .justify_center()
-                            .text_size(px(11.0))
-                            .text_color(theme.muted)
-                            .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
+                            .gap_1p5()
+                            .cursor_pointer()
+                            .border_t_2()
+                            .border_l_1()
+                            .border_r_1()
+                            .when(is_active, |d| {
+                                d.bg(theme.bg)
+                                    .border_color(theme.border)
+                                    .border_t_2()
+                                    .border_color(theme.border)
                             })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_close_tab_by_id(tab_id, window, cx);
-                            }))
-                            .child("×"),
-                    )
-            }))
+                            .when(!is_active, |d| {
+                                d.bg(theme.surface.opacity(0.6))
+                                    .border_color(transparent_black())
+                                    .hover(move |s| s.bg(theme.surface_hover))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.select_tab_index(idx, window, cx);
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.request_close_tab_by_id(tab_id, window, cx);
+                                }),
+                            )
+                            .when(is_active, |d| {
+                                // Subtle accent indicator dot on active tab
+                                d.child(div().size(px(6.0)).rounded(px(3.0)).bg(theme.accent))
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(if is_active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_active {
+                                        theme.heading
+                                    } else {
+                                        theme.muted
+                                    })
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(label),
+                            )
+                            .when(has_ext_change, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.math_error)
+                                        .child("!"),
+                                )
+                            })
+                            .when(is_dirty && !has_ext_change, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(theme.accent)
+                                        .child("•"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(("tab-close", tab_id))
+                                    .size(px(18.0))
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.muted)
+                                    .hover(move |s| {
+                                        s.bg(theme.surface_hover).text_color(theme.heading)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.request_close_tab_by_id(tab_id, window, cx);
+                                    }))
+                                    .child("×"),
+                            )
+                    }),
+            )
             .child(
                 // Compact `+` New Tab button
                 div()
@@ -1616,6 +1733,91 @@ impl Render for MarkWorkspace {
                     }))
                     .child("+"),
             );
+
+        // Unobtrusive inline banner when the active file changed or was deleted on disk
+        let external_change_banner =
+            active_external_change.map(|(tab_id, tab_name, change_kind)| {
+                let (message, primary_label, secondary_label) = match change_kind {
+                    ExternalChange::ModifiedOnDisk => (
+                        format!(
+                            "\"{tab_name}\" changed on disk while you have unsaved edits."
+                        ),
+                        "Reload from Disk",
+                        "Keep Mine",
+                    ),
+                    ExternalChange::DeletedOnDisk => (
+                        format!("\"{tab_name}\" was removed from disk."),
+                        "Save",
+                        "Dismiss",
+                    ),
+                };
+
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_1p5()
+                    .bg(theme.surface)
+                    .border_b_1()
+                    .border_color(theme.math_error.opacity(0.45))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(theme.heading)
+                            .child(message),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .id("ext-change-primary")
+                                    .px_2p5()
+                                    .py_0p5()
+                                    .rounded(px(5.0))
+                                    .bg(theme.accent)
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(white())
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        match change_kind {
+                                            ExternalChange::ModifiedOnDisk => {
+                                                this.reload_tab_from_disk(tab_id, window, cx);
+                                            }
+                                            ExternalChange::DeletedOnDisk => {
+                                                this.save_file(&SaveFile, window, cx);
+                                            }
+                                        }
+                                    }))
+                                    .child(primary_label),
+                            )
+                            .child(
+                                div()
+                                    .id("ext-change-secondary")
+                                    .px_2p5()
+                                    .py_0p5()
+                                    .rounded(px(5.0))
+                                    .text_size(px(12.0))
+                                    .text_color(theme.muted)
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(theme.surface_hover).text_color(theme.text)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.tabs.dismiss_external_change(tab_id);
+                                        cx.notify();
+                                    }))
+                                    .child(secondary_label),
+                            ),
+                    )
+            });
 
         // Unobtrusive inline confirmation banner when closing a tab with unsaved changes
         let close_confirm_banner = pending_close_info.map(|(tab_id, tab_name)| {
@@ -2277,6 +2479,7 @@ impl Render for MarkWorkspace {
             .children(titlebar)
             .child(tab_bar)
             .children(close_confirm_banner)
+            .children(external_change_banner)
             .child(header)
             .children(pdf_menu_bar)
             .children(find_bar)

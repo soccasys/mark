@@ -82,6 +82,35 @@ impl EditorCore {
         Ok(target)
     }
 
+    /// Reloads externally updated disk content as a single undoable transaction,
+    /// clamps the current cursor/selection safely into the new buffer, and marks
+    /// the new revision as saved (clean). Returns `true` if content actually changed.
+    pub fn reload_external(&mut self, disk_text: &str) -> bool {
+        let normalized = normalize_line_endings(disk_text);
+        if normalized == self.buffer.text() {
+            return false;
+        }
+        let full_range = 0..self.buffer.len_bytes();
+        let new_len = normalized.len();
+        let clamped_sel = Selection::new(
+            self.selection.anchor.min(new_len),
+            self.selection.head.min(new_len),
+        );
+        self.history.break_coalescing();
+        self.apply_edits_at(
+            vec![(full_range, normalized)],
+            clamped_sel,
+            EditKind::Other,
+            Instant::now(),
+        );
+        self.selection = Selection::new(
+            self.buffer.clamp_to_char_boundary(self.selection.anchor),
+            self.buffer.clamp_to_char_boundary(self.selection.head),
+        );
+        self.history.mark_saved();
+        true
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.history.is_dirty()
     }

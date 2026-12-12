@@ -1,16 +1,58 @@
 use std::collections::HashMap;
+use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use gpui::RenderImage;
 
 use crate::markdown::{ParsedDocument, parse_markdown};
 
+use super::buffer::normalize_line_endings;
 use super::commands::EditorCore;
 
 const NEW_TAB_TEMPLATE: &str = "# Untitled\n\n";
+
+/// Lightweight filesystem metadata snapshot used to detect external disk edits
+/// with a single `stat()` call before reading file bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskFingerprint {
+    pub modified: Option<SystemTime>,
+    pub len: u64,
+}
+
+impl DiskFingerprint {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self::from_metadata(&meta))
+    }
+
+    pub fn from_metadata(meta: &fs::Metadata) -> Self {
+        Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        }
+    }
+}
+
+/// Active external file-change state requiring user attention on a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalChange {
+    /// File was modified on disk while the tab has unsaved local edits.
+    ModifiedOnDisk,
+    /// File was deleted or moved away from disk.
+    DeletedOnDisk,
+}
+
+/// Summary event emitted when polling open tabs against disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiskPollEvent {
+    AutoReloaded { tab_id: u64, label: String },
+    Conflict { tab_id: u64, label: String },
+    Deleted { tab_id: u64, label: String },
+}
 
 /// Result of requesting to close a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,10 +72,13 @@ pub struct DocumentTab {
     pub scroll_y: f32,
     pub marked_range: Option<Range<usize>>,
     pub local_image_cache: HashMap<PathBuf, Option<Arc<RenderImage>>>,
+    pub disk_fingerprint: Option<DiskFingerprint>,
+    pub external_change: Option<ExternalChange>,
 }
 
 impl DocumentTab {
     pub fn new(id: u64, initial_text: &str, file_path: Option<PathBuf>) -> Self {
+        let disk_fingerprint = file_path.as_deref().and_then(DiskFingerprint::from_path);
         let mut editor = EditorCore::new();
         editor.load_str(initial_text, file_path);
         let parsed = parse_markdown(&editor.buffer);
@@ -46,6 +91,8 @@ impl DocumentTab {
             scroll_y: 0.0,
             marked_range: None,
             local_image_cache: HashMap::new(),
+            disk_fingerprint,
+            external_change: None,
         }
     }
 
@@ -55,6 +102,17 @@ impl DocumentTab {
             self.parsed = parse_markdown(&self.editor.buffer);
             self.parsed_version = ver;
         }
+    }
+
+    /// Refreshes the cached disk fingerprint after Mark itself writes to disk,
+    /// clearing any external-change banner so self-saves never trigger alerts.
+    pub fn refresh_disk_fingerprint(&mut self) {
+        self.disk_fingerprint = self
+            .editor
+            .file_path
+            .as_deref()
+            .and_then(DiskFingerprint::from_path);
+        self.external_change = None;
     }
 
     /// True if this tab is a newly created, unedited untitled tab that can be
@@ -192,7 +250,7 @@ impl TabManager {
             return Ok(existing_idx);
         }
 
-        let content = std::fs::read_to_string(&path)?;
+        let content = fs::read_to_string(&path)?;
         self.open_loaded_document(content, Some(path))
     }
 
@@ -211,11 +269,14 @@ impl TabManager {
         }
 
         if self.active().is_pristine_untitled() {
+            let fp = path.as_deref().and_then(DiskFingerprint::from_path);
             let tab = self.active_mut();
             tab.editor.load_str(&content, path);
             tab.scroll_y = 0.0;
             tab.marked_range = None;
             tab.local_image_cache.clear();
+            tab.disk_fingerprint = fp;
+            tab.external_change = None;
             tab.ensure_parsed();
             self.pending_close_tab_id = None;
             return Ok(self.active_index);
@@ -262,6 +323,105 @@ impl TabManager {
                 self.active_index - 1
             };
             self.pending_close_tab_id = None;
+        }
+    }
+
+    /// Checks every open file-backed tab against disk:
+    /// - Clean tab with changed bytes -> auto-reloads cleanly (undoable via Ctrl+Z)
+    /// - Dirty tab with changed bytes -> sets `ExternalChange::ModifiedOnDisk`
+    /// - Deleted file -> marks dirty and sets `ExternalChange::DeletedOnDisk`
+    /// - Unchanged bytes (or identical metadata) -> no-op, zero false positives
+    pub fn poll_disk_changes(&mut self) -> Vec<DiskPollEvent> {
+        let mut events = Vec::new();
+        for tab in &mut self.tabs {
+            let Some(path) = tab.editor.file_path.clone() else {
+                continue;
+            };
+            match fs::metadata(&path) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    if tab.external_change != Some(ExternalChange::DeletedOnDisk) {
+                        tab.disk_fingerprint = None;
+                        tab.external_change = Some(ExternalChange::DeletedOnDisk);
+                        tab.editor.history.force_dirty();
+                        events.push(DiskPollEvent::Deleted {
+                            tab_id: tab.id,
+                            label: tab.tab_label(),
+                        });
+                    }
+                }
+                Err(_) => {}
+                Ok(meta) => {
+                    let fp = DiskFingerprint::from_metadata(&meta);
+                    if tab.disk_fingerprint == Some(fp) {
+                        continue;
+                    }
+                    let Ok(disk_text) = fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let normalized = normalize_line_endings(&disk_text);
+                    tab.disk_fingerprint = Some(fp);
+
+                    if normalized == tab.editor.buffer.text() {
+                        // Content matches buffer (e.g. `touch` or file recreated with same content).
+                        if tab.external_change.is_some() {
+                            tab.external_change = None;
+                        }
+                        continue;
+                    }
+
+                    if !tab.editor.is_dirty() {
+                        if tab.editor.reload_external(&normalized) {
+                            tab.marked_range = None;
+                            tab.ensure_parsed();
+                            tab.external_change = None;
+                            events.push(DiskPollEvent::AutoReloaded {
+                                tab_id: tab.id,
+                                label: tab.tab_label(),
+                            });
+                        }
+                    } else if tab.external_change != Some(ExternalChange::ModifiedOnDisk) {
+                        tab.external_change = Some(ExternalChange::ModifiedOnDisk);
+                        events.push(DiskPollEvent::Conflict {
+                            tab_id: tab.id,
+                            label: tab.tab_label(),
+                        });
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    /// Explicitly reloads `tab_id` from disk (e.g. user clicked "Reload from Disk"),
+    /// recording the reload as a single undoable transaction and clearing any conflict banner.
+    pub fn reload_tab_from_disk(&mut self, tab_id: u64) -> io::Result<bool> {
+        let Some((_, tab)) = self.find_by_id_mut(tab_id) else {
+            return Ok(false);
+        };
+        let Some(path) = tab.editor.file_path.clone() else {
+            return Ok(false);
+        };
+        let disk_text = fs::read_to_string(&path)?;
+        let changed = tab.editor.reload_external(&disk_text);
+        if !changed {
+            tab.editor.history.mark_saved();
+        }
+        tab.marked_range = None;
+        tab.refresh_disk_fingerprint();
+        tab.ensure_parsed();
+        Ok(true)
+    }
+
+    /// Dismisses an external-change banner on `tab_id`, updating the fingerprint so the
+    /// same on-disk revision does not re-trigger the banner (subsequent disk changes will).
+    pub fn dismiss_external_change(&mut self, tab_id: u64) {
+        if let Some((_, tab)) = self.find_by_id_mut(tab_id) {
+            tab.disk_fingerprint = tab
+                .editor
+                .file_path
+                .as_deref()
+                .and_then(DiskFingerprint::from_path);
+            tab.external_change = None;
         }
     }
 

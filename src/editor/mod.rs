@@ -8,4 +8,6 @@ pub use buffer::DocumentBuffer;
 pub use commands::EditorCore;
 pub use history::{EditKind, History, TextEdit, Transaction};
 pub use selection::Selection;
-pub use tabs::{CloseTabOutcome, DocumentTab, TabManager};
+pub use tabs::{
+    CloseTabOutcome, DiskFingerprint, DiskPollEvent, DocumentTab, ExternalChange, TabManager,
+};

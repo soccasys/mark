@@ -130,7 +130,7 @@ fn main() {
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| MarkWorkspace::from_documents(docs.clone(), cx)),
+            move |window, cx| cx.new(|cx| MarkWorkspace::from_documents(docs.clone(), window, cx)),
         );
 
         cx.spawn(async move |cx| match opening.await {

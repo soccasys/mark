@@ -97,6 +97,12 @@ impl History {
         self.coalescing_broken = true;
     }
 
+    /// Forces the history into a dirty state (e.g., when the backing file is deleted on disk).
+    pub fn force_dirty(&mut self) {
+        self.saved_revision = usize::MAX;
+        self.coalescing_broken = true;
+    }
+
     pub fn break_coalescing(&mut self) {
         self.coalescing_broken = true;
     }

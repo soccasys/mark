@@ -64,6 +64,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 - **FR-27:** Native vector PDF export (`Ctrl+Shift+E`, `Ctrl+Alt+E` with TOC, toolbar `PDF ▾` menu, or `--export-pdf [--toc] [--toc-depth N] [--toc-pagebreak]` CLI) powered by `pulldown-cmark` + `mitex` + `typst-pdf`, embedding Open Sans, JetBrains Mono, New Computer Modern Math, tables, code blocks, footnotes, local images, and optional clickable Table of Contents (via in-document `[TOC]` marker or export-time option).
 - **FR-28:** Multi-document tabs (`TabManager`): edit multiple Markdown files simultaneously, each with independent buffer, cursor/selection, scroll position, parsed Outline, and full undo/redo history; smart open (multi-file picker & CLI, duplicate focus, pristine untitled reuse); one-click / middle-click / `Ctrl+W` close with unobtrusive inline **Save / Discard / Cancel** prompt for unsaved tabs.
 - **FR-29:** Pure-Rust Mermaid diagram support (` ```mermaid ` blocks, `Ctrl+Shift+G` / `Diagram` button): renders flowcharts, sequence, state, class, ER, pie, Gantt, mindmap, gitGraph, and more in Light and Dark themes with live editing preview and vector SVG embedding in exported PDFs.
+- **FR-30:** External file-change detection: monitors open file-backed tabs on window activation and via a lightweight periodic metadata poll; auto-reloads clean tabs (as a single undoable transaction), surfaces an inline **Reload from Disk / Keep Mine** banner on dirty conflicts, and preserves deleted files in memory with a **Save / Dismiss** banner.
 
 ---
 

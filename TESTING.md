@@ -91,6 +91,15 @@ cargo test
 | `empty_mermaid_returns_clean_error` | Verifies blank diagram input returns an error cleanly. |
 | `mermaid_diagrams_export_cleanly_to_typst_pdf` | Verifies Mermaid blocks embed as vector SVG inside Typst-generated PDFs. |
 
+### 2.7 External File-Change Suite (`tests/external_changes.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `clean_tab_auto_reloads_on_external_disk_change_and_supports_undo` | Clean tab auto-reloads updated disk bytes, refreshes its Outline, stays clean, and recovers pre-reload content on `undo()`. |
+| `dirty_tab_shows_conflict_banner_and_supports_keep_mine_and_reload` | Dirty tab preserves local edits on external change, flags `ModifiedOnDisk`, supports **Keep Mine** (suppressing re-alerts until a subsequent disk change), and supports undoable **Reload from Disk**. |
+| `deleted_file_marks_dirty_and_shows_deleted_banner_without_losing_buffer` | External file deletion keeps buffer intact, marks tab dirty, flags `DeletedOnDisk`, and clears banner when re-saved. |
+| `self_save_and_identical_rewrite_produce_no_false_positives` | Mark's own saves and identical byte rewrites produce zero spurious external-change events. |
+
 ---
 
 ## 3. Core Invariants

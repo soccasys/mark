@@ -138,7 +138,8 @@ Rather than constructing hundreds of nested GPUI text-input views (which complic
   - Stores the fresh `LayoutSnapshot` back onto `MarkWorkspace` and clamps `scroll_y`.
 
 ### 5.2 Workspace View & Multi-Document Tabs (`workspace.rs`, `src/editor/tabs.rs`)
-`MarkWorkspace` owns a `TabManager` (holding one `DocumentTab` per open document, each with its own `EditorCore`, `ParsedDocument`, scroll offset, IME marked range, and local image cache), plus shared `MathCache`, GPU image caches, theme, zoom, find bar, and outline sidebar:
+`MarkWorkspace` owns a `TabManager` (holding one `DocumentTab` per open document, each with its own `EditorCore`, `ParsedDocument`, scroll offset, IME marked range, local image cache, `DiskFingerprint`, and `ExternalChange` state), plus shared `MathCache`, `MermaidCache`, GPU image caches, theme, zoom, find bar, and outline sidebar:
+- Monitors open file tabs for external disk changes via `cx.observe_window_activation(...)` (instant on Alt-Tab back) plus a 1.5s background timer calling `TabManager::poll_disk_changes()`. Clean tabs auto-reload via `EditorCore::reload_external()` (undoable + marked saved); dirty conflicts and deletions show an inline banner and a `!` indicator on the tab.
 - Implements `gpui::EntityInputHandler` for native typing, dead keys, and IME composition.
 - Binds all keyboard actions via `gpui::actions!` and `KeyBinding` using `cmd-*` on macOS and `ctrl-*` on Linux/Windows (`default_key_bindings()`).
 - Uses GPUI's built-in `cx.prompt_for_paths` and `cx.prompt_for_new_path` for native file dialogs.
