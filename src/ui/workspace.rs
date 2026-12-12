@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, Decorations, EntityInputHandler,
-    FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, ResizeEdge,
-    ScrollDelta, ScrollEvent, SharedString, Size, UTF16Selection, Window, WindowControlArea,
-    actions, canvas, div, point, prelude::*, px, rgb, transparent_black, white,
+    ExternalPaths, FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point,
+    ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size, UTF16Selection, Window,
+    WindowControlArea, actions, canvas, div, point, prelude::*, px, rgb, transparent_black, white,
 };
 
 use crate::diagram::{MermaidCache, MermaidCacheKey};
@@ -1319,6 +1319,32 @@ impl MarkWorkspace {
         cx.notify();
     }
 
+    fn on_external_paths_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let summary = self.tabs.open_dropped_paths(paths.paths());
+        if !summary.opened_files.is_empty() {
+            self.after_tab_switch(window, cx);
+            self.status_message = Some(if summary.opened_files.len() == 1 {
+                format!("Opened {}", summary.opened_files[0])
+            } else {
+                format!("Opened {} files", summary.opened_files.len())
+            });
+        } else if !summary.inserted_images.is_empty() {
+            self.after_edit(window, cx);
+            self.status_message = Some(format!("Inserted {}", summary.inserted_images[0]));
+        } else if !summary.skipped.is_empty() {
+            self.status_message = Some(format!(
+                "Unsupported file: {}",
+                summary.skipped.join(", ")
+            ));
+            cx.notify();
+        }
+    }
+
     fn jump_to_byte(&mut self, byte_offset: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.editor_mut().move_to(byte_offset, false);
         window.focus(&self.focus_handle, cx);
@@ -2443,6 +2469,7 @@ impl Render for MarkWorkspace {
         });
 
         let workspace_content = div()
+            .id("mark-workspace")
             .key_context("MarkEditor")
             .track_focus(&self.focus_handle(cx))
             .font_family(SharedString::from(PROSE_FONT))
@@ -2453,6 +2480,10 @@ impl Render for MarkWorkspace {
             .flex()
             .flex_col()
             .cursor(CursorStyle::Arrow)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_2().border_color(theme.accent)
+            })
+            .on_drop(cx.listener(Self::on_external_paths_drop))
             // Bind all actions
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))

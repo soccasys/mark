@@ -115,3 +115,29 @@ fn tab_cycling_wraps_around_cleanly() {
     tabs.prev_tab();
     assert_eq!(tabs.active_index(), 1);
 }
+
+#[test]
+fn drag_and_drop_opens_markdown_files_inserts_images_and_skips_unsupported() {
+    let dir = tempdir().unwrap();
+    let md1 = dir.path().join("guide.md");
+    let md2 = dir.path().join("notes.markdown");
+    let img = dir.path().join("photo.png");
+    let bin = dir.path().join("archive.zip");
+    std::fs::write(&md1, "# Guide\n\n").unwrap();
+    std::fs::write(&md2, "# Notes\n").unwrap();
+    std::fs::write(&img, [0u8; 8]).unwrap();
+    std::fs::write(&bin, [0x50, 0x4b, 0x03, 0x04]).unwrap();
+
+    let mut tabs = TabManager::new("# Untitled\n\n", None);
+    let summary = tabs.open_dropped_paths(&[md1.clone(), md2.clone(), bin.clone()]);
+    assert_eq!(summary.opened_files, vec!["guide.md", "notes.markdown"]);
+    assert_eq!(summary.skipped, vec!["archive.zip"]);
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs.active().tab_label(), "notes.markdown");
+
+    // Dropping an image into an open file inserts a relative Markdown image link.
+    let img_summary = tabs.open_dropped_paths(&[img]);
+    assert_eq!(img_summary.inserted_images, vec!["photo.png"]);
+    assert!(tabs.active().editor.buffer.text().contains("![photo](photo.png)"));
+    assert!(tabs.active().editor.is_dirty());
+}

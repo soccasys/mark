@@ -80,6 +80,7 @@ cargo test
 | `open_file_reuses_pristine_untitled_and_avoids_duplicates` | Opening into an untouched untitled tab replaces it cleanly; opening a second file opens a new tab; re-opening an already-open file focuses its existing tab. |
 | `closing_dirty_tab_requests_confirmation_and_closing_last_tab_spawns_fresh_untitled` | Closing an unsaved tab switches to it and triggers `NeedsConfirmation`; Cancel keeps it; Discard removes it; closing the last remaining tab creates a fresh untitled tab. |
 | `tab_cycling_wraps_around_cleanly` | `next_tab()` / `prev_tab()` wrap cleanly across open tabs. |
+| `drag_and_drop_opens_markdown_files_inserts_images_and_skips_unsupported` | Verifies dropped `.md`/`.markdown` files open in tabs, dropped `.png` images insert relative Markdown image links, and unsupported binary files are skipped cleanly. |
 
 ### 2.6 Mermaid Diagram Suite (`tests/mermaid_rendering.rs`)
 

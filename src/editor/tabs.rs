@@ -54,6 +54,45 @@ pub enum DiskPollEvent {
     Deleted { tab_id: u64, label: String },
 }
 
+/// Summary of processing files dragged and dropped onto the Mark window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DropOpenSummary {
+    pub opened_files: Vec<String>,
+    pub inserted_images: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+/// Returns `true` if `path` looks like a Markdown or plain-text document we should open in a tab.
+pub fn is_supported_document_path(path: &Path) -> bool {
+    if path.is_dir() {
+        return false;
+    }
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx" | "txt") => true,
+        None => fs::read_to_string(path).is_ok(),
+        Some(_) => false,
+    }
+}
+
+/// Returns `true` if `path` is a local image file that can be inserted into the active document.
+pub fn is_supported_image_path(path: &Path) -> bool {
+    if path.is_dir() {
+        return false;
+    }
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp")
+    )
+}
+
 /// Result of requesting to close a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseTabOutcome {
@@ -288,6 +327,51 @@ impl TabManager {
         self.active_index = self.tabs.len() - 1;
         self.pending_close_tab_id = None;
         Ok(self.active_index)
+    }
+
+    /// Handles external file paths dragged and dropped onto the window:
+    /// - Markdown / text files open in tabs (reusing pristine untitled tabs and avoiding duplicates).
+    /// - Image files insert `![alt](path)` into the active document as an undoable edit.
+    /// - Unsupported files / directories are skipped and reported cleanly.
+    pub fn open_dropped_paths(&mut self, paths: &[PathBuf]) -> DropOpenSummary {
+        let mut summary = DropOpenSummary::default();
+        for path in paths {
+            let label = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("item")
+                .to_string();
+
+            if is_supported_document_path(path) {
+                match self.open_file(path) {
+                    Ok(_) => summary.opened_files.push(label),
+                    Err(_) => summary.skipped.push(label),
+                }
+            } else if is_supported_image_path(path) {
+                let alt = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("image");
+                let target_url = self
+                    .active()
+                    .editor
+                    .file_path
+                    .as_ref()
+                    .and_then(|doc_path| doc_path.parent())
+                    .and_then(|doc_dir| path.strip_prefix(doc_dir).ok())
+                    .unwrap_or(path.as_path())
+                    .to_string_lossy()
+                    .to_string();
+                let snippet = format!("![{alt}]({target_url})\n");
+                let active = self.active_mut();
+                active.editor.insert_text(&snippet);
+                active.ensure_parsed();
+                summary.inserted_images.push(label);
+            } else {
+                summary.skipped.push(label);
+            }
+        }
+        summary
     }
 
     pub fn select_index(&mut self, index: usize) -> bool {
