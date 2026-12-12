@@ -27,7 +27,7 @@ use super::workspace::MarkWorkspace;
 const MAX_COLUMN_WIDTH: f32 = 780.0;
 const HORIZONTAL_PADDING: f32 = 40.0;
 const TOP_PADDING: f32 = 36.0;
-const BOTTOM_PADDING: f32 = 220.0;
+const BOTTOM_PADDING: f32 = 96.0;
 
 /// Cached GPUI `RenderImage` alongside logical dimensions for a rendered LaTeX equation.
 #[derive(Clone)]
@@ -119,8 +119,71 @@ enum PaintItem {
     },
 }
 
+/// Computed geometry of the vertical scrollbar when content overflows the viewport.
+#[derive(Debug, Clone, Copy)]
+pub struct ScrollbarMetrics {
+    pub track_bounds: Bounds<Pixels>,
+    pub thumb_bounds: Bounds<Pixels>,
+    pub track_top: f32,
+    pub track_height: f32,
+    pub thumb_height: f32,
+    pub max_scroll: f32,
+}
+
+impl ScrollbarMetrics {
+    pub fn compute(
+        viewport_bounds: Bounds<Pixels>,
+        total_content_height: f32,
+        scroll_y: f32,
+        expanded: bool,
+    ) -> Option<Self> {
+        let vh: f32 = viewport_bounds.size.height.into();
+        let max_scroll = (total_content_height - vh).max(0.0);
+        if max_scroll <= 1.0 || vh < 40.0 {
+            return None;
+        }
+        let margin_y = 6.0;
+        let track_hit_w = 14.0;
+        let thumb_w = if expanded { 8.0 } else { 6.0 };
+        let right_pad = 3.0;
+
+        let vp_right: f32 = viewport_bounds.right().into();
+        let track_top = f32::from(viewport_bounds.top()) + margin_y;
+        let track_height = (vh - margin_y * 2.0).max(20.0);
+        let thumb_height = ((vh / total_content_height) * track_height).clamp(32.0, track_height);
+        let scrollable_track = (track_height - thumb_height).max(1.0);
+        let ratio = (scroll_y / max_scroll).clamp(0.0, 1.0);
+        let thumb_top = track_top + ratio * scrollable_track;
+
+        let track_bounds = Bounds::new(
+            point(px(vp_right - track_hit_w), px(track_top)),
+            size(px(track_hit_w), px(track_height)),
+        );
+        let thumb_bounds = Bounds::new(
+            point(px(vp_right - right_pad - thumb_w), px(thumb_top)),
+            size(px(thumb_w), px(thumb_height)),
+        );
+
+        Some(Self {
+            track_bounds,
+            thumb_bounds,
+            track_top,
+            track_height,
+            thumb_height,
+            max_scroll,
+        })
+    }
+
+    /// Converts a desired thumb top Y coordinate (in window pixels) to a clamped `scroll_y`.
+    pub fn scroll_y_for_thumb_top(&self, desired_thumb_top: f32) -> f32 {
+        let scrollable_track = (self.track_height - self.thumb_height).max(1.0);
+        let ratio = ((desired_thumb_top - self.track_top) / scrollable_track).clamp(0.0, 1.0);
+        ratio * self.max_scroll
+    }
+}
+
 /// Snapshot of the last rendered layout, enabling exact mouse hit-testing,
-/// caret coordinates, IME bounding boxes, and scroll clamping.
+/// caret coordinates, IME bounding boxes, scrollbar hit-testing, and scroll clamping.
 #[derive(Default)]
 pub struct LayoutSnapshot {
     pub viewport_bounds: Bounds<Pixels>,
@@ -129,6 +192,8 @@ pub struct LayoutSnapshot {
     pub hit_regions: Vec<HitRegion>,
     /// Caret bounding rect in window coordinates (for auto-scrolling & IME).
     pub caret_bounds: Option<Bounds<Pixels>>,
+    /// Present whenever `total_content_height` exceeds the viewport height.
+    pub scrollbar: Option<ScrollbarMetrics>,
 }
 
 impl LayoutSnapshot {
@@ -2097,6 +2162,41 @@ impl Element for MarkdownEditorElement {
             }
 
             snapshot.total_content_height = cursor_y + BOTTOM_PADDING;
+            let clamped_scroll = scroll_y.clamp(0.0, snapshot.max_scroll());
+            let sb_expanded = ws.scrollbar_hovered || ws.scrollbar_drag.is_some();
+            if let Some(sb) = ScrollbarMetrics::compute(
+                bounds,
+                snapshot.total_content_height,
+                clamped_scroll,
+                sb_expanded,
+            ) {
+                if sb_expanded {
+                    overlay_items.push(PaintItem::Quad(
+                        fill(
+                            Bounds::new(
+                                point(sb.thumb_bounds.left() - px(1.0), px(sb.track_top)),
+                                size(sb.thumb_bounds.size.width + px(2.0), px(sb.track_height)),
+                            ),
+                            theme.surface.opacity(0.65),
+                        )
+                        .corner_radii(px(5.0)),
+                    ));
+                }
+                let thumb_alpha = if ws.scrollbar_drag.is_some() {
+                    0.65
+                } else if ws.scrollbar_hovered {
+                    0.48
+                } else {
+                    0.28
+                };
+                let radius = f32::from(sb.thumb_bounds.size.width) * 0.5;
+                overlay_items.push(PaintItem::Quad(
+                    fill(sb.thumb_bounds, theme.muted.opacity(thumb_alpha))
+                        .corner_radii(px(radius)),
+                ));
+                snapshot.scrollbar = Some(sb);
+            }
+
             // Ensure caret bounds fallback if cursor is on an empty document.
             if snapshot.caret_bounds.is_none() {
                 snapshot.caret_bounds = snapshot.bounds_for_buffer_offset(caret_byte);
@@ -2968,4 +3068,37 @@ fn load_local_image(
         });
     cache.insert(path, loaded.clone());
     loaded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollbar_hidden_when_content_fits_viewport() {
+        let vp = Bounds::new(point(px(0.0), px(100.0)), size(px(900.0), px(600.0)));
+        assert!(ScrollbarMetrics::compute(vp, 500.0, 0.0, false).is_none());
+        assert!(ScrollbarMetrics::compute(vp, 600.0, 0.0, false).is_none());
+    }
+
+    #[test]
+    fn scrollbar_geometry_and_drag_mapping_are_accurate() {
+        let vp = Bounds::new(point(px(0.0), px(100.0)), size(px(900.0), px(600.0)));
+        let sb_top = ScrollbarMetrics::compute(vp, 1800.0, 0.0, false).expect("scrollbar expected");
+        assert!((sb_top.max_scroll - 1200.0).abs() < 0.01);
+        assert!(sb_top.thumb_height >= 32.0);
+        assert!((f32::from(sb_top.thumb_bounds.top()) - sb_top.track_top).abs() < 0.01);
+
+        // At bottom scroll, thumb bottom reaches track bottom.
+        let sb_bottom =
+            ScrollbarMetrics::compute(vp, 1800.0, 1200.0, true).expect("scrollbar expected");
+        assert_eq!(f32::from(sb_bottom.thumb_bounds.size.width), 8.0);
+        let thumb_bottom = f32::from(sb_bottom.thumb_bounds.bottom());
+        let track_bottom = sb_bottom.track_top + sb_bottom.track_height;
+        assert!((thumb_bottom - track_bottom).abs() < 0.5);
+
+        // Dragging midpoint maps to half of max_scroll.
+        let mid_top = sb_top.track_top + (sb_top.track_height - sb_top.thumb_height) * 0.5;
+        assert!((sb_top.scroll_y_for_thumb_top(mid_top) - 600.0).abs() < 0.5);
+    }
 }

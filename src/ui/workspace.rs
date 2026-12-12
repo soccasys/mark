@@ -255,6 +255,10 @@ pub struct MarkWorkspace {
     pub show_find_bar: bool,
     pub show_pdf_menu: bool,
     pub is_selecting: bool,
+    pub scrollbar_hovered: bool,
+    /// When dragging the vertical scrollbar thumb, stores the pointer's Y offset
+    /// relative to the thumb's top edge so dragging is smooth without jumping.
+    pub scrollbar_drag: Option<f32>,
     last_click_time: Option<Instant>,
     click_count: u8,
     pub layout_snapshot: LayoutSnapshot,
@@ -315,6 +319,8 @@ impl MarkWorkspace {
             show_find_bar: false,
             show_pdf_menu: false,
             is_selecting: false,
+            scrollbar_hovered: false,
+            scrollbar_drag: None,
             last_click_time: None,
             click_count: 0,
             layout_snapshot: LayoutSnapshot::default(),
@@ -436,6 +442,8 @@ impl MarkWorkspace {
     fn after_tab_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_parsed();
         self.is_selecting = false;
+        self.scrollbar_drag = None;
+        self.scrollbar_hovered = false;
         self.status_message = None;
         window.focus(&self.focus_handle, cx);
         window.notify_text_input_changed(&self.focus_handle);
@@ -1247,6 +1255,25 @@ impl MarkWorkspace {
         self.show_find_bar = false;
         self.show_pdf_menu = false;
 
+        // 0. Vertical scrollbar thumb drag or track click-to-jump.
+        if let Some(sb) = self.layout_snapshot.scrollbar
+            && sb.track_bounds.contains(&event.position)
+        {
+            let py: f32 = event.position.y.into();
+            if sb.thumb_bounds.contains(&event.position) {
+                let thumb_top: f32 = sb.thumb_bounds.top().into();
+                self.scrollbar_drag = Some(py - thumb_top);
+            } else {
+                // Jump thumb centered on the clicked point and begin dragging.
+                let desired_top = py - sb.thumb_height * 0.5;
+                self.tabs.active_mut().scroll_y = sb.scroll_y_for_thumb_top(desired_top);
+                self.scrollbar_drag = Some(sb.thumb_height * 0.5);
+            }
+            self.is_selecting = false;
+            cx.notify();
+            return;
+        }
+
         // 1. Ctrl+Click / Cmd+Click opens links in system browser.
         if (event.modifiers.control || event.modifiers.platform)
             && let Some(url) = self.layout_snapshot.link_at(event.position)
@@ -1300,6 +1327,24 @@ impl MarkWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(grab_offset) = self.scrollbar_drag {
+            if let Some(sb) = self.layout_snapshot.scrollbar {
+                let py: f32 = event.position.y.into();
+                self.tabs.active_mut().scroll_y = sb.scroll_y_for_thumb_top(py - grab_offset);
+                cx.notify();
+            }
+            return;
+        }
+
+        let over_sb = self
+            .layout_snapshot
+            .scrollbar
+            .is_some_and(|sb| sb.track_bounds.contains(&event.position));
+        if over_sb != self.scrollbar_hovered {
+            self.scrollbar_hovered = over_sb;
+            cx.notify();
+        }
+
         if self.is_selecting
             && let Some(offset) = self.layout_snapshot.buffer_offset_for_point(event.position)
         {
@@ -1313,9 +1358,12 @@ impl MarkWorkspace {
         &mut self,
         _: &MouseUpEvent,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         self.is_selecting = false;
+        if self.scrollbar_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn on_scroll_wheel(
@@ -2249,9 +2297,10 @@ impl Render for MarkWorkspace {
                 )
         });
 
-        // Optional Outline / TOC sidebar
+        // Optional Outline / TOC sidebar (vertically scrollable for long documents)
         let outline_sidebar = self.show_outline.then(|| {
             div()
+                .id("outline-sidebar")
                 .w(px(230.0))
                 .h_full()
                 .bg(theme.chrome_bg)
@@ -2261,7 +2310,7 @@ impl Render for MarkWorkspace {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -2615,7 +2664,11 @@ impl Render for MarkWorkspace {
                             .flex_1()
                             .h_full()
                             .bg(theme.bg)
-                            .cursor(CursorStyle::IBeam)
+                            .cursor(if self.scrollbar_hovered || self.scrollbar_drag.is_some() {
+                                CursorStyle::Arrow
+                            } else {
+                                CursorStyle::IBeam
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(Self::on_editor_mouse_down),
