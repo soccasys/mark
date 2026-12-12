@@ -33,8 +33,9 @@ cargo run
 # Open one or more Markdown files in tabs
 cargo run -- path/to/notes.md path/to/paper.md
 
-# Export a Markdown + LaTeX file directly to PDF from the command line
+# Export a Markdown + LaTeX file directly to PDF (with optional Table of Contents)
 cargo run -- --export-pdf samples/welcome.md welcome.pdf
+cargo run -- --export-pdf --toc --toc-depth 3 samples/welcome.md welcome_toc.pdf
 
 # Build an optimized release binary
 cargo build --release
@@ -57,7 +58,7 @@ Use `Ctrl` on Linux/Windows and `Cmd` on macOS:
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / Previous Tab |
 | `Alt+1` … `Alt+9` | Switch directly to Tab 1–9 |
 | `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | Open File(s) / Save / Save As |
-| `Ctrl+Shift+E` | Export to PDF (via Typst) |
+| `Ctrl+Shift+E` / `Ctrl+Alt+E` | Export to PDF / Export to PDF with Table of Contents |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+Shift+X` | Toggle **Bold** / *Italic* / ~~Strikethrough~~ |
 | `` Ctrl+` `` / `Ctrl+K` | Toggle Inline Code / Insert Link |
 | `Ctrl+M` / `Ctrl+Shift+M` | Toggle Inline Math (`$...$`) / Insert Display Math (`$$...$$`) |

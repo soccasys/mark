@@ -133,6 +133,19 @@ fn projection_inline_math_slots_and_utf8_byte_mapping_invariants() {
 }
 
 #[test]
+fn parses_toc_marker_as_dedicated_visual_block() {
+    let md = "# Title\n\n[TOC]\n\n## Intro\n\n[[_TOC_]]\n";
+    let buf = DocumentBuffer::from_str(md);
+    let parsed = parse_markdown(&buf);
+    let toc_count = parsed
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.kind, VisualBlockKind::TableOfContents))
+        .count();
+    assert_eq!(toc_count, 2);
+}
+
+#[test]
 fn syntax_highlighter_highlights_rust_code() {
     let hl = SyntaxHighlighter::global();
     let lines = vec![

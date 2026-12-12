@@ -67,6 +67,7 @@ actions!(
         InsertMermaid,
         InsertTable,
         InsertHr,
+        InsertToc,
         Heading1,
         Heading2,
         Heading3,
@@ -83,6 +84,7 @@ actions!(
         SaveFile,
         SaveFileAs,
         ExportPdf,
+        ExportPdfWithToc,
         CloseTab,
         NextTab,
         PrevTab,
@@ -209,6 +211,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("s"), SaveFile, None),
         KeyBinding::new(primary!("shift-s"), SaveFileAs, None),
         KeyBinding::new(primary!("shift-e"), ExportPdf, None),
+        KeyBinding::new(primary!("alt-e"), ExportPdfWithToc, None),
         // Workspace UI
         KeyBinding::new(primary!("shift-d"), ToggleTheme, None),
         KeyBinding::new(primary!("\\"), ToggleOutline, None),
@@ -233,6 +236,7 @@ pub struct MarkWorkspace {
     pub base_font_size: f32,
     pub show_outline: bool,
     pub show_find_bar: bool,
+    pub show_pdf_menu: bool,
     pub is_selecting: bool,
     last_click_time: Option<Instant>,
     click_count: u8,
@@ -260,6 +264,7 @@ impl MarkWorkspace {
             base_font_size: 16.0,
             show_outline: true,
             show_find_bar: false,
+            show_pdf_menu: false,
             is_selecting: false,
             last_click_time: None,
             click_count: 0,
@@ -651,6 +656,12 @@ impl MarkWorkspace {
         self.after_edit(window, cx);
     }
 
+    fn insert_toc(&mut self, _: &InsertToc, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_pdf_menu = false;
+        self.editor_mut().insert_toc();
+        self.after_edit(window, cx);
+    }
+
     fn heading_1(&mut self, _: &Heading1, window: &mut Window, cx: &mut Context<Self>) {
         self.editor_mut().set_heading_level(1);
         self.after_edit(window, cx);
@@ -970,6 +981,21 @@ impl MarkWorkspace {
     }
 
     fn export_pdf(&mut self, _: &ExportPdf, _window: &mut Window, cx: &mut Context<Self>) {
+        self.show_pdf_menu = false;
+        self.start_pdf_export(false, cx);
+    }
+
+    fn export_pdf_with_toc(
+        &mut self,
+        _: &ExportPdfWithToc,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_pdf_menu = false;
+        self.start_pdf_export(true, cx);
+    }
+
+    fn start_pdf_export(&mut self, include_toc: bool, cx: &mut Context<Self>) {
         let dir = self
             .editor()
             .file_path
@@ -999,7 +1025,11 @@ impl MarkWorkspace {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = this.update(cx, |ws, cx| {
-                    ws.status_message = Some("Exporting PDF…".to_string());
+                    ws.status_message = Some(if include_toc {
+                        "Exporting PDF with TOC…".to_string()
+                    } else {
+                        "Exporting PDF…".to_string()
+                    });
                     cx.notify();
                 });
 
@@ -1007,6 +1037,7 @@ impl MarkWorkspace {
                 let opts = PdfExportOptions {
                     title,
                     base_dir,
+                    include_toc,
                     ..Default::default()
                 };
                 let result = cx
@@ -1081,7 +1112,10 @@ impl MarkWorkspace {
     }
 
     fn escape(&mut self, _: &Escape, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.pending_close_tab_id.is_some() {
+        if self.show_pdf_menu {
+            self.show_pdf_menu = false;
+            cx.notify();
+        } else if self.tabs.pending_close_tab_id.is_some() {
             self.tabs.cancel_pending_close();
             cx.notify();
         } else if self.show_find_bar {
@@ -1105,6 +1139,7 @@ impl MarkWorkspace {
     ) {
         window.focus(&self.focus_handle, cx);
         self.show_find_bar = false;
+        self.show_pdf_menu = false;
 
         // 1. Ctrl+Click / Cmd+Click opens links in system browser.
         if (event.modifiers.control || event.modifiers.platform)
@@ -1701,12 +1736,17 @@ impl Render for MarkWorkspace {
                             }),
                         )
                     }))
-                    .child(toolbar_btn("PDF", true).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.export_pdf(&ExportPdf, window, cx);
-                        }),
-                    )),
+                    .child(
+                        toolbar_btn("PDF ▾", true)
+                            .when(self.show_pdf_menu, |d| d.bg(theme.surface_hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.show_pdf_menu = !this.show_pdf_menu;
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
             )
             .child(
                 // Center: Quick format pills
@@ -1802,6 +1842,66 @@ impl Render for MarkWorkspace {
                         ),
                     ),
             );
+
+        // Compact PDF export dropdown bar (shown when `PDF ▾` is clicked)
+        let pdf_menu_bar = self.show_pdf_menu.then(|| {
+            div()
+                .w_full()
+                .px_3()
+                .py_1()
+                .bg(theme.surface)
+                .border_b_1()
+                .border_color(theme.border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted)
+                        .child("PDF Export:"),
+                )
+                .child(
+                    toolbar_btn("Export PDF", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.export_pdf(&ExportPdf, w, cx)),
+                    ),
+                )
+                .child(
+                    toolbar_btn("Export PDF + TOC", true)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.accent)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| {
+                                this.export_pdf_with_toc(&ExportPdfWithToc, w, cx);
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(1.0))
+                        .h(px(14.0))
+                        .bg(theme.border),
+                )
+                .child(
+                    toolbar_btn("Insert [TOC] in Document", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.insert_toc(&InsertToc, w, cx)),
+                    ),
+                )
+                .child(
+                    toolbar_btn("✕", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _w, cx| {
+                            this.show_pdf_menu = false;
+                            cx.notify();
+                        }),
+                    ),
+                )
+        });
 
         // Optional Find bar
         let find_bar = self.show_find_bar.then(|| {
@@ -2135,6 +2235,7 @@ impl Render for MarkWorkspace {
             .on_action(cx.listener(Self::insert_mermaid))
             .on_action(cx.listener(Self::insert_table))
             .on_action(cx.listener(Self::insert_hr))
+            .on_action(cx.listener(Self::insert_toc))
             .on_action(cx.listener(Self::heading_1))
             .on_action(cx.listener(Self::heading_2))
             .on_action(cx.listener(Self::heading_3))
@@ -2151,6 +2252,7 @@ impl Render for MarkWorkspace {
             .on_action(cx.listener(Self::save_file))
             .on_action(cx.listener(Self::save_file_as))
             .on_action(cx.listener(Self::export_pdf))
+            .on_action(cx.listener(Self::export_pdf_with_toc))
             .on_action(cx.listener(Self::close_tab_action))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
@@ -2176,6 +2278,7 @@ impl Render for MarkWorkspace {
             .child(tab_bar)
             .children(close_confirm_banner)
             .child(header)
+            .children(pdf_menu_bar)
             .children(find_bar)
             .child(
                 div()

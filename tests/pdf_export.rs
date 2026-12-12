@@ -1,5 +1,7 @@
 use image::{ImageBuffer, Rgba};
-use mark::export::{PdfExportOptions, export_markdown_to_pdf, export_markdown_to_pdf_file};
+use mark::export::{
+    PdfExportOptions, export_markdown_to_pdf, export_markdown_to_pdf_file, markdown_to_typst,
+};
 use tempfile::tempdir;
 
 #[test]
@@ -83,4 +85,52 @@ $$
     assert!(size > 5_000);
     let written = std::fs::read(&out_pdf).unwrap();
     assert!(written.starts_with(b"%PDF-"));
+}
+
+#[test]
+fn exports_pdf_with_explicit_toc_marker_and_auto_toc_option() {
+    // 1. Explicit `[TOC]` marker inside Markdown
+    let with_marker = r#"# Technical Specification
+
+Executive summary before the table of contents.
+
+[TOC]
+
+## Architecture
+
+Details here.
+
+### Math Engine
+
+More details.
+
+## Testing
+
+All tests pass.
+"#;
+    let (typst_src, _) = markdown_to_typst(with_marker, &PdfExportOptions::default());
+    assert!(typst_src.contains("#std.outline("));
+    assert!(typst_src.contains("#heading(level: 1, outlined: false)[Technical Specification]"));
+
+    let pdf_marker = export_markdown_to_pdf(with_marker, &PdfExportOptions::default())
+        .expect("PDF with explicit [TOC] should compile cleanly");
+    assert!(pdf_marker.starts_with(b"%PDF-"));
+    assert!(pdf_marker.len() > 8_000);
+
+    // 2. Auto-TOC via `include_toc: true` on a document with NO `[TOC]` marker
+    let welcome = include_str!("../samples/welcome.md");
+    let opts = PdfExportOptions {
+        include_toc: true,
+        toc_depth: 3,
+        toc_page_break: true,
+        ..Default::default()
+    };
+    let (auto_typst, _) = markdown_to_typst(welcome, &opts);
+    assert!(auto_typst.contains("#std.outline("));
+    assert!(auto_typst.contains("#pagebreak(weak: true)"));
+
+    let pdf_auto = export_markdown_to_pdf(welcome, &opts)
+        .expect("PDF with auto-TOC + page break should compile cleanly");
+    assert!(pdf_auto.starts_with(b"%PDF-"));
+    assert!(pdf_auto.len() > 10_000);
 }

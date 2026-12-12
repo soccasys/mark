@@ -70,6 +70,7 @@ cargo test
 | :--- | :--- |
 | `exports_welcome_showcase_document_to_valid_pdf` | Converts `samples/welcome.md` end-to-end via `pulldown-cmark` → `mitex` → `typst` → `typst-pdf` and asserts valid `%PDF-` header, `%%EOF` trailer, and embedded font/math payload size. |
 | `exports_edge_cases_special_chars_broken_math_and_local_image_to_pdf` | Exercises Typst-reserved prose characters (`# $ * _ @ < > [ ] \ ~ /`), nested task/ordered lists, fenced code containing triple backticks, GFM tables with inline math, footnotes, a real local PNG image, and intentionally invalid LaTeX (verifying graceful fallback without aborting export). |
+| `exports_pdf_with_explicit_toc_marker_and_auto_toc_option` | Verifies both explicit `[TOC]` marker placement (with un-outlined single leading H1 title) and export-time `include_toc: true` + `toc_page_break: true` compile cleanly into valid PDFs. |
 
 ### 2.5 Multi-Document Tab Suite (`tests/tab_management.rs`)
 

@@ -666,6 +666,24 @@ impl EditorCore {
         );
     }
 
+    pub fn insert_toc(&mut self) {
+        let now = Instant::now();
+        let range = self.selection.range();
+        let prefix = if range.start > 0 && self.buffer.slice(range.start - 1..range.start) != "\n" {
+            "\n"
+        } else {
+            ""
+        };
+        let text = format!("{prefix}[TOC]\n\n");
+        let cursor = range.start + text.len();
+        self.apply_edits_at(
+            vec![(range, text)],
+            Selection::collapsed(cursor),
+            EditKind::Formatting,
+            now,
+        );
+    }
+
     // --- Undo / Redo ---
 
     pub fn undo(&mut self) -> bool {

@@ -401,6 +401,240 @@ impl Element for MarkdownEditorElement {
                         cursor_y += h;
                     }
 
+                    VisualBlockKind::TableOfContents => {
+                        let line_idx = block.line_range.start;
+                        let line_range = buffer.line_content_range(line_idx);
+                        let line_text = buffer.slice(line_range.clone());
+                        cursor_y += 10.0;
+
+                        if block_focused {
+                            let proj = project_line(
+                                &line_text,
+                                line_range.start,
+                                0,
+                                false,
+                                false,
+                                &[],
+                                sel_range.clone(),
+                                |_| None,
+                            );
+                            let runs = vec![make_text_run(
+                                proj.display_text.len().max(1),
+                                MONO_FONT,
+                                FontWeight::SEMIBOLD,
+                                FontStyle::Normal,
+                                theme.accent,
+                                None,
+                                None,
+                                None,
+                            )];
+                            let shaped_text = if proj.display_text.is_empty() {
+                                " ".to_string()
+                            } else {
+                                proj.display_text.clone()
+                            };
+                            let wrapped = shape_single_line(
+                                window,
+                                &shaped_text,
+                                code_size,
+                                &runs,
+                                content_width,
+                            );
+                            let h: f32 = wrapped.size(px(body_line_height)).height.into();
+                            let sy = viewport_top + cursor_y - scroll_y;
+                            let lb = Bounds::new(
+                                point(px(content_left), px(sy)),
+                                size(px(content_width), px(h)),
+                            );
+                            if sy + h >= viewport_top - 40.0 && sy <= viewport_bottom + 40.0 {
+                                paint_line_selection_and_caret(
+                                    &wrapped,
+                                    &proj,
+                                    lb,
+                                    px(body_line_height),
+                                    selection,
+                                    is_focused,
+                                    &find_matches,
+                                    active_match,
+                                    marked_range.as_ref(),
+                                    &theme,
+                                    &mut background_items,
+                                    &mut overlay_items,
+                                    &mut snapshot.caret_bounds,
+                                );
+                                text_items.push(PaintItem::Line {
+                                    origin: lb.origin,
+                                    line_height: px(body_line_height),
+                                    align: TextAlign::Left,
+                                    bounds: Some(lb),
+                                    wrapped: wrapped.clone(),
+                                });
+                            }
+                            snapshot.lines.push(LaidOutLine {
+                                bounds: lb,
+                                line_height: px(body_line_height),
+                                wrapped,
+                                projection: proj,
+                                inline_math_images: Vec::new(),
+                                text_align: TextAlign::Left,
+                            });
+                            cursor_y += h + 10.0;
+                        } else {
+                            // Unfocused: clean MarkText-style live Table of Contents card.
+                            let h1_count = parsed_ref
+                                .outline
+                                .iter()
+                                .filter(|item| item.level == 1)
+                                .count();
+                            let skip_first_h1 = h1_count == 1
+                                && parsed_ref
+                                    .outline
+                                    .first()
+                                    .is_some_and(|item| item.level == 1);
+                            let toc_entries: Vec<_> = parsed_ref
+                                .outline
+                                .iter()
+                                .enumerate()
+                                .filter(|(idx, item)| {
+                                    item.level <= 3 && !(*idx == 0 && skip_first_h1)
+                                })
+                                .map(|(_, item)| item)
+                                .collect();
+                            let min_level = toc_entries
+                                .iter()
+                                .map(|item| item.level)
+                                .min()
+                                .unwrap_or(1);
+
+                            let pad_x = 16.0;
+                            let pad_y = 12.0;
+                            let title_h = 22.0;
+                            let row_h = (base_size * 1.45).max(20.0);
+                            let rows_count = toc_entries.len().max(1);
+                            let card_h = pad_y * 2.0 + title_h + 4.0 + (rows_count as f32) * row_h;
+                            let sy = viewport_top + cursor_y - scroll_y;
+                            let card_bounds = Bounds::new(
+                                point(px(content_left), px(sy)),
+                                size(px(content_width), px(card_h)),
+                            );
+
+                            if sy + card_h >= viewport_top - 60.0 && sy <= viewport_bottom + 60.0 {
+                                background_items.push(PaintItem::Quad(quad(
+                                    card_bounds,
+                                    Corners::all(px(8.0)),
+                                    theme.surface,
+                                    Edges::all(px(1.0)),
+                                    theme.border,
+                                    BorderStyle::Solid,
+                                )));
+
+                                let header_label = "TABLE OF CONTENTS";
+                                let header_run = vec![make_text_run(
+                                    header_label.len(),
+                                    PROSE_FONT,
+                                    FontWeight::SEMIBOLD,
+                                    FontStyle::Normal,
+                                    theme.muted,
+                                    None,
+                                    None,
+                                    None,
+                                )];
+                                let header_line = shape_single_line(
+                                    window,
+                                    header_label,
+                                    11.0,
+                                    &header_run,
+                                    content_width - pad_x * 2.0,
+                                );
+                                text_items.push(PaintItem::Line {
+                                    origin: point(px(content_left + pad_x), px(sy + pad_y)),
+                                    line_height: px(title_h),
+                                    align: TextAlign::Left,
+                                    bounds: None,
+                                    wrapped: header_line,
+                                });
+
+                                let mut entry_y = sy + pad_y + title_h + 4.0;
+                                if toc_entries.is_empty() {
+                                    let empty_label = "No headings yet";
+                                    let run = vec![make_text_run(
+                                        empty_label.len(),
+                                        PROSE_FONT,
+                                        FontWeight::NORMAL,
+                                        FontStyle::Italic,
+                                        theme.syntax_marker,
+                                        None,
+                                        None,
+                                        None,
+                                    )];
+                                    let line = shape_single_line(
+                                        window,
+                                        empty_label,
+                                        base_size * 0.9,
+                                        &run,
+                                        content_width - pad_x * 2.0,
+                                    );
+                                    text_items.push(PaintItem::Line {
+                                        origin: point(px(content_left + pad_x), px(entry_y)),
+                                        line_height: px(row_h),
+                                        align: TextAlign::Left,
+                                        bounds: None,
+                                        wrapped: line,
+                                    });
+                                } else {
+                                    for item in toc_entries {
+                                        let indent =
+                                            (item.level.saturating_sub(min_level) as f32) * 16.0;
+                                        let label = if item.title.is_empty() {
+                                            "(Untitled)"
+                                        } else {
+                                            item.title.as_str()
+                                        };
+                                        let weight = if item.level == min_level {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        };
+                                        let run = vec![make_text_run(
+                                            label.len(),
+                                            PROSE_FONT,
+                                            weight,
+                                            FontStyle::Normal,
+                                            theme.text,
+                                            None,
+                                            None,
+                                            None,
+                                        )];
+                                        let line = shape_single_line(
+                                            window,
+                                            label,
+                                            base_size * 0.92,
+                                            &run,
+                                            (content_width - pad_x * 2.0 - indent).max(80.0),
+                                        );
+                                        text_items.push(PaintItem::Line {
+                                            origin: point(
+                                                px(content_left + pad_x + indent),
+                                                px(entry_y),
+                                            ),
+                                            line_height: px(row_h),
+                                            align: TextAlign::Left,
+                                            bounds: None,
+                                            wrapped: line,
+                                        });
+                                        entry_y += row_h;
+                                    }
+                                }
+                            }
+
+                            snapshot.hit_regions.push(HitRegion::FocusRange {
+                                bounds: card_bounds,
+                                target_byte: line_range.start,
+                            });
+                            cursor_y += card_h + 10.0;
+                        }
+                    }
+
                     VisualBlockKind::ThematicBreak => {
                         let line_idx = block.line_range.start;
                         let line_range = buffer.line_content_range(line_idx);

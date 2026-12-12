@@ -93,6 +93,7 @@ pub enum VisualBlockKind {
         rows: Vec<TableRow>,
     },
     ThematicBreak,
+    TableOfContents,
     FootnoteDef {
         label: String,
         prefix_len: usize,
@@ -560,6 +561,11 @@ fn classify_single_line(line: &str, line_start_byte: usize) -> VisualBlockKind {
     // Thematic break: `---`, `***`, `___` (3 or more identical chars with optional spaces).
     if is_thematic_break(trimmed) {
         return VisualBlockKind::ThematicBreak;
+    }
+
+    // In-document Table of Contents marker: `[TOC]` or `[[_TOC_]]`.
+    if trimmed.eq_ignore_ascii_case("[toc]") || trimmed.eq_ignore_ascii_case("[[_toc_]]") {
+        return VisualBlockKind::TableOfContents;
     }
 
     // ATX Heading: `# ` .. `###### `

@@ -164,7 +164,8 @@ typst_pdf::pdf()  ──►  Tagged, searchable, vector PDF 1.7 bytes
 
 - **UI responsiveness:** Triggering `ExportPdf` (`Ctrl+Shift+E` or the toolbar `PDF` button) opens a native Save dialog and executes Typst compilation + PDF encoding on GPUI's `background_executor()`.
 - **Resilience:** If a full-document compile fails due to half-finished or invalid LaTeX math, the exporter automatically retries with per-equation validation, degrading only broken equations into styled inline red error boxes rather than aborting the PDF.
-- **Headless CLI:** `mark --export-pdf <input.md> [output.pdf]` invokes the same pure-Rust pipeline without opening a GUI window.
+- **Table of Contents:** Standalone `[TOC]` / `[[_TOC_]]` lines (or `include_toc: true` / `--toc`) emit Typst's native `#std.outline(title: ..., depth: N, indent: 1.2em)` with clickable internal PDF links and exact page numbers. When a document starts with a single leading `H1` title, that title is emitted with `outlined: false` so it isn't redundantly listed inside its own TOC.
+- **Headless CLI:** `mark --export-pdf [--toc] [--toc-depth N] [--toc-pagebreak] <input.md> [output.pdf]` invokes the same pure-Rust pipeline without opening a GUI window.
 
 ---
 

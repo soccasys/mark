@@ -14,15 +14,44 @@ const WELCOME_MARKDOWN: &str = include_str!("../samples/welcome.md");
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
-    // Headless CLI mode: `mark --export-pdf <input.md> [output.pdf]`
+    // Headless CLI mode: `mark --export-pdf [--toc] [--toc-depth N] [--toc-pagebreak] <input.md> [output.pdf]`
     if args.get(1).map(|s| s.as_str()) == Some("--export-pdf") {
-        let Some(input_arg) = args.get(2) else {
-            eprintln!("Usage: mark --export-pdf <input.md> [output.pdf]");
+        let mut include_toc = false;
+        let mut toc_depth: u8 = 3;
+        let mut toc_page_break = false;
+        let mut positional = Vec::new();
+
+        let mut i = 2;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--toc" => include_toc = true,
+                "--toc-pagebreak" => {
+                    include_toc = true;
+                    toc_page_break = true;
+                }
+                "--toc-depth" => {
+                    i += 1;
+                    if let Some(val) = args.get(i).and_then(|s| s.parse::<u8>().ok()) {
+                        toc_depth = val.clamp(1, 6);
+                    } else {
+                        eprintln!("Expected integer 1..=6 after --toc-depth");
+                        std::process::exit(2);
+                    }
+                }
+                other => positional.push(other.to_string()),
+            }
+            i += 1;
+        }
+
+        let Some(input_arg) = positional.first() else {
+            eprintln!(
+                "Usage: mark --export-pdf [--toc] [--toc-depth N] [--toc-pagebreak] <input.md> [output.pdf]"
+            );
             std::process::exit(2);
         };
         let input_path = PathBuf::from(input_arg);
-        let output_path = args
-            .get(3)
+        let output_path = positional
+            .get(1)
             .map(PathBuf::from)
             .unwrap_or_else(|| input_path.with_extension("pdf"));
 
@@ -40,6 +69,9 @@ fn main() {
                 .and_then(|s| s.to_str())
                 .map(|s| s.to_string()),
             base_dir: input_path.parent().map(|p| p.to_path_buf()),
+            include_toc,
+            toc_depth,
+            toc_page_break,
             ..Default::default()
         };
 

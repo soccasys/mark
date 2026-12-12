@@ -28,6 +28,12 @@ pub struct PdfExportOptions {
     pub paper: String,
     /// Body font size in typographic points (default `10.5`).
     pub font_size_pt: f32,
+    /// Automatically include a Table of Contents even if the document has no `[TOC]` marker.
+    pub include_toc: bool,
+    /// Maximum heading level included in the Table of Contents (default `3`, i.e., H1–H3).
+    pub toc_depth: u8,
+    /// Insert a page break after the Table of Contents (default `false`).
+    pub toc_page_break: bool,
 }
 
 impl Default for PdfExportOptions {
@@ -37,6 +43,9 @@ impl Default for PdfExportOptions {
             base_dir: None,
             paper: "a4".to_string(),
             font_size_pt: 10.5,
+            include_toc: false,
+            toc_depth: 3,
+            toc_page_break: false,
         }
     }
 }
@@ -240,8 +249,13 @@ fn build_typst_document(
 
     let events: Vec<Event<'_>> = Parser::new_ext(markdown, cmark_opts).collect();
 
-    // Pass 1: collect footnote definitions so `FootnoteReference` can emit native `#footnote[...]`.
+    // Pass 1: collect footnote definitions and scan TOC / H1 structure.
     let footnotes = extract_footnotes(&events, validate_math);
+    let has_explicit_toc = document_has_toc_marker(&events);
+    let toc_active = has_explicit_toc || opts.include_toc;
+    let skip_single_leading_h1 = toc_active && has_single_leading_h1(&events);
+    let auto_toc_after_h1 = opts.include_toc && !has_explicit_toc && skip_single_leading_h1;
+    let auto_toc_at_top = opts.include_toc && !has_explicit_toc && !skip_single_leading_h1;
 
     // Pass 2: render main document body.
     let mut converter = TypstConverter {
@@ -250,6 +264,12 @@ fn build_typst_document(
         base_dir: opts.base_dir.clone(),
         footnotes,
         validate_math,
+        toc_depth: opts.toc_depth.clamp(1, 6),
+        toc_page_break: opts.toc_page_break,
+        skip_single_leading_h1,
+        auto_toc_after_h1,
+        seen_first_heading: false,
+        in_unoutlined_h1: false,
         list_stack: Vec::new(),
         in_code_block: false,
         code_lang: None,
@@ -268,6 +288,9 @@ fn build_typst_document(
         img_counter: 0,
     };
 
+    if auto_toc_at_top {
+        converter.emit_toc();
+    }
     converter.convert_events(&events);
 
     let title_meta = opts
@@ -353,6 +376,14 @@ fn build_typst_document(
   sticky: true,
   std.text(size: 0.92em, weight: "semibold", fill: rgb("#6b7280"), it.body),
 )
+#show outline.entry.where(level: 1): it => {{
+  v(4pt, weak: true)
+  strong(it)
+}}
+#show outline.entry.where(level: 2): it => {{
+  v(2pt, weak: true)
+  it
+}}
 {MITEX_TYPST_PRELUDE}
 "##
     );
@@ -387,6 +418,12 @@ fn extract_footnotes(events: &[Event<'_>], validate_math: bool) -> HashMap<Strin
                 base_dir: None,
                 footnotes: HashMap::new(),
                 validate_math,
+                toc_depth: 3,
+                toc_page_break: false,
+                skip_single_leading_h1: false,
+                auto_toc_after_h1: false,
+                seen_first_heading: false,
+                in_unoutlined_h1: false,
                 list_stack: Vec::new(),
                 in_code_block: false,
                 code_lang: None,
@@ -422,6 +459,12 @@ struct TypstConverter {
     base_dir: Option<PathBuf>,
     footnotes: HashMap<String, String>,
     validate_math: bool,
+    toc_depth: u8,
+    toc_page_break: bool,
+    skip_single_leading_h1: bool,
+    auto_toc_after_h1: bool,
+    seen_first_heading: bool,
+    in_unoutlined_h1: bool,
     list_stack: Vec<ListState>,
     in_code_block: bool,
     code_lang: Option<String>,
@@ -449,12 +492,27 @@ impl TypstConverter {
         }
     }
 
+    fn emit_toc(&mut self) {
+        let depth = self.toc_depth.clamp(1, 6);
+        let after = if self.toc_page_break {
+            "#pagebreak(weak: true)\n\n"
+        } else {
+            "#v(0.6em)\n#line(length: 100%, stroke: 0.5pt + rgb(\"#edf0f4\"))\n#v(0.6em)\n\n"
+        };
+        self.out.push_str(&format!(
+            "\n#block(above: 0.6em, below: 0.6em, width: 100%, [\n  #std.outline(\n    title: std.text(size: 1.05em, weight: \"semibold\", fill: rgb(\"#4b5563\"), \"Table of Contents\"),\n    depth: {depth},\n    indent: 1.2em,\n  )\n])\n{after}"
+        ));
+    }
+
     fn convert_events(&mut self, events: &[Event<'_>]) {
-        for event in events {
+        let mut i = 0;
+        while i < events.len() {
+            let event = &events[i];
             if self.in_footnote_def {
                 if matches!(event, Event::End(TagEnd::FootnoteDefinition)) {
                     self.in_footnote_def = false;
                 }
+                i += 1;
                 continue;
             }
 
@@ -467,6 +525,7 @@ impl TypstConverter {
                     }
                     _ => {}
                 }
+                i += 1;
                 continue;
             }
 
@@ -505,6 +564,17 @@ impl TypstConverter {
                     }
                     _ => {}
                 }
+                i += 1;
+                continue;
+            }
+
+            // Detect standalone `[TOC]` / `[[_TOC_]]` paragraph and replace with Typst `#std.outline`.
+            if self.list_stack.is_empty()
+                && !self.in_table
+                && let Some(end_idx) = is_toc_paragraph_at(events, i)
+            {
+                self.emit_toc();
+                i = end_idx + 1;
                 continue;
             }
 
@@ -559,6 +629,7 @@ impl TypstConverter {
                     self.target().push_str(&escaped);
                 }
             }
+            i += 1;
         }
     }
 
@@ -574,9 +645,17 @@ impl TypstConverter {
                     HeadingLevel::H5 => 5,
                     HeadingLevel::H6 => 6,
                 };
+                let is_first = !self.seen_first_heading;
+                self.seen_first_heading = true;
                 self.heading_level = Some(n);
-                let hashes = "=".repeat(n);
-                self.target().push_str(&format!("\n{hashes} "));
+                if is_first && n == 1 && self.skip_single_leading_h1 {
+                    self.in_unoutlined_h1 = true;
+                    self.target()
+                        .push_str("\n#heading(level: 1, outlined: false)[");
+                } else {
+                    let hashes = "=".repeat(n);
+                    self.target().push_str(&format!("\n{hashes} "));
+                }
             }
             Tag::BlockQuote(_) => {
                 self.target().push_str(
@@ -663,7 +742,16 @@ impl TypstConverter {
             }
             TagEnd::Heading(_) => {
                 self.heading_level = None;
-                self.target().push_str("\n\n");
+                if self.in_unoutlined_h1 {
+                    self.in_unoutlined_h1 = false;
+                    self.target().push_str("]\n\n");
+                    if self.auto_toc_after_h1 {
+                        self.auto_toc_after_h1 = false;
+                        self.emit_toc();
+                    }
+                } else {
+                    self.target().push_str("\n\n");
+                }
             }
             TagEnd::BlockQuote(_) => {
                 self.target().push_str("\n])\n\n");
@@ -830,6 +918,53 @@ impl TypstConverter {
             escape_typst_markup(&label)
         ));
     }
+}
+
+/// If `events[start]` is a standalone paragraph whose entire text is `[TOC]` or `[[_TOC_]]`,
+/// returns the index of the matching `Event::End(TagEnd::Paragraph)`.
+fn is_toc_paragraph_at(events: &[Event<'_>], start: usize) -> Option<usize> {
+    if !matches!(events.get(start), Some(Event::Start(Tag::Paragraph))) {
+        return None;
+    }
+    let mut text = String::new();
+    let mut i = start + 1;
+    while i < events.len() {
+        match &events[i] {
+            Event::Text(t) => text.push_str(t),
+            Event::End(TagEnd::Paragraph) => {
+                let trimmed = text.trim();
+                if trimmed.eq_ignore_ascii_case("[toc]")
+                    || trimmed.eq_ignore_ascii_case("[[_toc_]]")
+                {
+                    return Some(i);
+                }
+                return None;
+            }
+            _ => return None,
+        }
+        i += 1;
+    }
+    None
+}
+
+fn document_has_toc_marker(events: &[Event<'_>]) -> bool {
+    (0..events.len()).any(|i| is_toc_paragraph_at(events, i).is_some())
+}
+
+fn has_single_leading_h1(events: &[Event<'_>]) -> bool {
+    let mut h1_count = 0usize;
+    let mut first_heading_level: Option<HeadingLevel> = None;
+    for event in events {
+        if let Event::Start(Tag::Heading { level, .. }) = event {
+            if first_heading_level.is_none() {
+                first_heading_level = Some(*level);
+            }
+            if *level == HeadingLevel::H1 {
+                h1_count += 1;
+            }
+        }
+    }
+    h1_count == 1 && first_heading_level == Some(HeadingLevel::H1)
 }
 
 /// Escapes plain prose text for Typst markup mode so arbitrary Markdown characters
