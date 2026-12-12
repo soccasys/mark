@@ -1732,6 +1732,26 @@ impl Render for MarkWorkspace {
                         this.new_file(&NewFile, window, cx);
                     }))
                     .child("+"),
+            )
+            .child(
+                // Sibling `Open` button directly alongside `+` in the Tab Bar
+                div()
+                    .id("open-tab-btn")
+                    .h(px(26.0))
+                    .mb_0p5()
+                    .px_2()
+                    .rounded(px(5.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(theme.muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_file(&OpenFile, window, cx);
+                    }))
+                    .child("Open"),
             );
 
         // Unobtrusive inline banner when the active file changed or was deleted on disk
@@ -1899,7 +1919,7 @@ impl Render for MarkWorkspace {
                 )
         });
 
-        // Compact MarkText-style formatting & action toolbar
+        // Active Document Toolbar (strictly actions on the currently active tab)
         let header = div()
             .h(px(36.0))
             .w_full()
@@ -1912,24 +1932,20 @@ impl Render for MarkWorkspace {
             .items_center()
             .justify_between()
             .child(
-                // Left: Outline toggle, Open / Save / PDF
+                // Left: Active document persistence & export
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .child(toolbar_btn("☰", true).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.toggle_outline(&ToggleOutline, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_btn("Open", true).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.open_file(&OpenFile, window, cx);
-                        }),
-                    ))
+                    .when(matches!(decorations, Decorations::Server), |d| {
+                        d.child(toolbar_btn("☰", true).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.toggle_outline(&ToggleOutline, window, cx);
+                            }),
+                        ))
+                    })
                     .child(toolbar_btn("Save", can_save).when(can_save, |d| {
                         d.on_mouse_down(
                             MouseButton::Left,
@@ -2007,7 +2023,7 @@ impl Render for MarkWorkspace {
                     )),
             )
             .child(
-                // Right: Undo, Redo, Find, Theme
+                // Right: Active document history & search
                 div()
                     .flex()
                     .flex_row()
@@ -2029,20 +2045,22 @@ impl Render for MarkWorkspace {
                         MouseButton::Left,
                         cx.listener(|this, _, w, cx| this.toggle_find(&ToggleFind, w, cx)),
                     ))
-                    .child(
-                        toolbar_btn(
-                            if self.theme_mode.is_dark() {
-                                "☀ Light"
-                            } else {
-                                "☾ Dark"
-                            },
-                            true,
+                    .when(matches!(decorations, Decorations::Server), |d| {
+                        d.child(
+                            toolbar_btn(
+                                if self.theme_mode.is_dark() {
+                                    "☀ Light"
+                                } else {
+                                    "☾ Dark"
+                                },
+                                true,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, w, cx| this.toggle_theme(&ToggleTheme, w, cx)),
+                            ),
                         )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, w, cx| this.toggle_theme(&ToggleTheme, w, cx)),
-                        ),
-                    ),
+                    }),
             );
 
         // Compact PDF export dropdown bar (shown when `PDF ▾` is clicked)
@@ -2327,6 +2345,7 @@ impl Render for MarkWorkspace {
                     window.show_window_menu(event.position);
                 })
                 .child(
+                    // Left: Brand mark + workspace Outline toggle
                     div()
                         .flex()
                         .flex_row()
@@ -2340,19 +2359,61 @@ impl Render for MarkWorkspace {
                                 .text_color(theme.heading)
                                 .child("Mark"),
                         )
+                        .child(div().w(px(1.0)).h(px(14.0)).bg(theme.border))
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .text_color(theme.muted)
-                                .child(format!("— {title}")),
+                                .id("titlebar-outline-btn")
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(5.0))
+                                .text_size(px(12.5))
+                                .text_color(if self.show_outline {
+                                    theme.heading
+                                } else {
+                                    theme.muted
+                                })
+                                .when(self.show_outline, |d| d.bg(theme.surface))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_outline(&ToggleOutline, window, cx);
+                                }))
+                                .child("☰"),
                         ),
                 )
                 .child(
+                    // Right: Workspace theme toggle + divider + Min / Max / Close controls
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_0p5()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("titlebar-theme-btn")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(5.0))
+                                .text_size(px(12.0))
+                                .text_color(theme.muted)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_theme(&ToggleTheme, window, cx);
+                                }))
+                                .child(if self.theme_mode.is_dark() {
+                                    "☀ Light"
+                                } else {
+                                    "☾ Dark"
+                                }),
+                        )
+                        .child(div().w(px(1.0)).h(px(14.0)).mx_1().bg(theme.border))
                         .when(controls.minimize, |d| {
                             d.child(
                                 win_btn("win-min", "─", WindowControlArea::Min)
