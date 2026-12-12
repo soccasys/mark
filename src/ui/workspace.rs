@@ -1263,6 +1263,7 @@ impl MarkWorkspace {
         if let Some(sb) = self.layout_snapshot.scrollbar
             && sb.track_bounds.contains(&event.position)
         {
+            cx.stop_propagation();
             let py: f32 = event.position.y.into();
             if sb.thumb_bounds.contains(&event.position) {
                 let thumb_top: f32 = sb.thumb_bounds.top().into();
@@ -1331,7 +1332,14 @@ impl MarkWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let left_held = event.pressed_button == Some(MouseButton::Left);
+
         if let Some(grab_offset) = self.scrollbar_drag {
+            if !left_held {
+                self.scrollbar_drag = None;
+                cx.notify();
+                return;
+            }
             if let Some(sb) = self.layout_snapshot.scrollbar {
                 let py: f32 = event.position.y.into();
                 self.tabs.active_mut().scroll_y = sb.scroll_y_for_thumb_top(py - grab_offset);
@@ -1349,12 +1357,16 @@ impl MarkWorkspace {
             cx.notify();
         }
 
-        if self.is_selecting
-            && let Some(offset) = self.layout_snapshot.buffer_offset_for_point(event.position)
-        {
-            self.editor_mut().move_to(offset, true);
-            window.notify_text_selection_changed(&self.focus_handle);
-            cx.notify();
+        if self.is_selecting {
+            if !left_held {
+                self.is_selecting = false;
+                return;
+            }
+            if let Some(offset) = self.layout_snapshot.buffer_offset_for_point(event.position) {
+                self.editor_mut().move_to(offset, true);
+                window.notify_text_selection_changed(&self.focus_handle);
+                cx.notify();
+            }
         }
     }
 
@@ -2535,6 +2547,8 @@ impl Render for MarkWorkspace {
                 style.border_2().border_color(theme.accent)
             })
             .on_drop(cx.listener(Self::on_external_paths_drop))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))
             // Bind all actions
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))

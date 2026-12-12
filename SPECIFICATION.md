@@ -66,22 +66,23 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 - **FR-29:** Pure-Rust Mermaid diagram support (` ```mermaid ` blocks, `Ctrl+Shift+G` / `Diagram` button): renders flowcharts, sequence, state, class, ER, pie, Gantt, mindmap, gitGraph, and more in Light and Dark themes with live editing preview and vector SVG embedding in exported PDFs.
 - **FR-30:** External file-change detection: monitors open file-backed tabs on window activation and via a lightweight periodic metadata poll; auto-reloads clean tabs (as a single undoable transaction), surfaces an inline **Reload from Disk / Keep Mine** banner on dirty conflicts, and preserves deleted files in memory with a **Save / Dismiss** banner.
 - **FR-31:** OS file drag-and-drop (`gpui::ExternalPaths`): dragging Markdown/text files onto the window highlights the drop target and opens them in tabs (avoiding duplicates & reusing pristine untitled tabs); dragging local images inserts Markdown image links at the cursor.
+- **FR-32:** Interactive vertical scrollbar on the editor viewport (auto-hidden when content fits, smooth thumb drag & track click-to-jump without sticky drag) and vertically scrollable Outline sidebar toggled from the top-left corner of the editor viewport.
 
 ---
 
 ## 4. Non-Functional Requirements
 
-- **Responsiveness:** Keystrokes, Markdown re-parsing, and frame layout complete within a single 60/120Hz frame budget for typical documents (< 5,000 lines).
-- **HiDPI Crispness:** Text (via GPUI's GPU glyph atlas) and LaTeX math (rasterized at `window.scale_factor()`) must remain sharp on 1x, 1.5x, and 2x displays.
-- **Portability:** Pure-Rust core with bundled fonts and GPUI's native backends (Linux Wayland/X11, macOS Metal, Windows Direct3D).
-- **Testability:** Core editing, undo/redo, Markdown parsing/projection, and LaTeX rendering must have zero GPUI window dependencies so they run headlessly in `cargo test`.
+- **Responsiveness:** Viewport-virtualized layout, content-addressed code highlighting, and a 4,096-entry true-LRU math cache keep scrolling smooth (60–120 FPS) even on 1,000+ line math-heavy technical documents.
+- **HiDPI Crispness:** Text (via GPUI's GPU glyph atlas), LaTeX math, and Mermaid diagrams (rasterized at `window.scale_factor()`) must remain sharp on 1x, 1.5x, and 2x displays.
+- **Portability:** Pure-Rust core with bundled fonts and GPUI's native backends (Linux Wayland, macOS Metal with native traffic lights, Windows Direct3D 11 with Snap Layouts).
+- **Testability:** Core editing, undo/redo, Markdown parsing/projection, LaTeX rendering, Mermaid rendering, PDF export, and external-change detection run headlessly in `cargo test`.
 
 ---
 
 ## 5. Explicit Non-Goals (Keeping It Simple)
 
 To keep Mark focused and maintainable, the following are deliberately out of scope for v0.1:
-- Multi-tab IDE workspace, git integration, or plugin scripting engine.
+- Full IDE project explorer, git integration, or plugin scripting engine.
 - Real-time collaborative editing (CRDTs) or cloud sync.
 - Arbitrary HTML/CSS embedding or raw LaTeX document preambles (`\usepackage{...}`).
 - Rich-text DOM serialization that rewrites or reformats untouched Markdown.

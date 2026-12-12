@@ -117,7 +117,7 @@ Arc<gpui::RenderImage>  ──►  UI GPU Texture Cache
 - **One-time asset initialization:** `MathEngine::global()` loads all fonts from `typst-assets` (including New Computer Modern Math) and `typst::Library::default()` once and shares them via `Arc<LazyHash<...>>`. Each render creates only a tiny `EphemeralMathWorld` holding the single equation `Source`.
 - **MiTeX Typst Prelude:** Defines the helper functions emitted by `mitex` (`mitexsqrt`, `mitexmathbf`, `mitexcal`, `mitexfrak`, `textmath`, `pmatrix`, `bmatrix`, `cases`, `aligned`, `binom`, `zws`, etc.) after `#set page`/`#set text` so Typst's built-in `text` element is never shadowed in set rules.
 - **HiDPI & Color:** Rasterizes directly at `(4/3) * window.scale_factor()` using the active theme's foreground RGB color so equations look razor-sharp in both Light and Dark themes.
-- **Caching:** `MathCache` caches results (both `Ok(Arc<RenderedMath>)` and `Err(String)`) by `(latex, display_mode, font_size_tenths, color_rgb, scale_hundredths)` with bounded LRU eviction so scrolling and typing elsewhere never re-invoke Typst.
+- **Caching:** `MathCache` caches results (both `Ok(Arc<RenderedMath>)` and `Err(String)`) by `(latex, display_mode, font_size_tenths, color_rgb, scale_hundredths)` using a 4,096-entry true-LRU cache (matching `ui_math_images`'s 4,096 GPU texture cap) so math-heavy documents with hundreds of equations never thrash on scroll. `SyntaxHighlighter` similarly uses a content-addressed cache keyed by `(hash(lang, lines), dark_mode)`, and `ParsedDocument::inlines_in` uses `O(log N + k)` binary search (`partition_point`).
 
 ---
 
@@ -140,6 +140,11 @@ Rather than constructing hundreds of nested GPUI text-input views (which complic
 
 ### 5.2 Workspace View & Multi-Document Tabs (`workspace.rs`, `src/editor/tabs.rs`)
 `MarkWorkspace` owns a `TabManager` (holding one `DocumentTab` per open document, each with its own `EditorCore`, `ParsedDocument`, scroll offset, IME marked range, local image cache, `DiskFingerprint`, and `ExternalChange` state), plus shared `MathCache`, `MermaidCache`, GPU image caches, theme, zoom, find bar, and outline sidebar:
+- **Scoped 3-row chrome & cross-platform windowing:**
+  - **Row 1 (Titlebar):** Brand badge on the left, Theme toggle + window controls on the right (Linux Wayland client-side shadow/resize frame, Windows DWM frame with `WindowControlArea` Snap Layouts, macOS transparent titlebar with `78px` left padding for native traffic lights).
+  - **Row 2 (Tab Bar):** Open tabs followed immediately by `+` (New Tab) and `Open`.
+  - **Row 3 (Document Toolbar):** Strictly active-document controls (`Save` gated on `is_dirty`, `PDF ▾` menu, formatting pills, `Undo`/`Redo`/`Find`).
+  - **Editor Viewport:** Anchors the `☰` Outline toggle button at top-left (`10px, 10px`) and paints an interactive vertical scrollbar along the right edge whenever content overflows.
 - Monitors open file tabs for external disk changes via `cx.observe_window_activation(...)` (instant on Alt-Tab back) plus a 1.5s background timer calling `TabManager::poll_disk_changes()`. Clean tabs auto-reload via `EditorCore::reload_external()` (undoable + marked saved); dirty conflicts and deletions show an inline banner and a `!` indicator on the tab.
 - Implements `gpui::EntityInputHandler` for native typing, dead keys, and IME composition.
 - Binds all keyboard actions via `gpui::actions!` and `KeyBinding` using `cmd-*` on macOS and `ctrl-*` on Linux/Windows (`default_key_bindings()`).

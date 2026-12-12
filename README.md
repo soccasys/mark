@@ -14,10 +14,10 @@ Designed to feel clean and typographically polished like MarkText—without Elec
   - Zero external binaries (`pdflatex`, MathJax, KaTeX, or WebView are not required).
 - **Full Transaction-Based Undo/Redo:** Time-window coalesced typing/backspacing, exact cursor and selection restoration, and revision-accurate dirty-state tracking across every edit (including checkbox toggles, formatting shortcuts, find/replace, and math edits).
 - **Pure-Rust Mermaid Diagrams (`mermaid-rs-renderer` + `resvg`):** Fenced ```` ```mermaid ```` blocks (flowcharts, sequence, state, class, ER, Gantt, pie, mindmap, gitGraph, and more) render natively at HiDPI resolution in both Light and Dark themes, open a live source + preview card when focused, and embed as crisp vector SVGs when exporting to PDF.
-- **Native Vector PDF Export (`typst-pdf`):** Export any Markdown + LaTeX document directly to a crisp, searchable, tagged A4 PDF using the exact same bundled Open Sans, JetBrains Mono, and New Computer Modern Math fonts—via the toolbar `PDF` button, `Ctrl+Shift+E`, or headless CLI (`mark --export-pdf`).
+- **Native Vector PDF Export (`typst-pdf`):** Export any Markdown + LaTeX + Mermaid document directly to a crisp, searchable, tagged A4 PDF using the exact same bundled Open Sans, JetBrains Mono, and New Computer Modern Math fonts—with optional clickable Table of Contents via `[TOC]`, the `PDF ▾` menu (`Ctrl+Shift+E` / `Ctrl+Alt+E`), or headless CLI (`mark --export-pdf [--toc]`).
 - **Drag-and-Drop Files & Images:** Drop one or more `.md` / `.txt` files anywhere onto the Mark window to open them in tabs (or drop local `.png`/`.jpg`/`.gif`/`.webp` images to insert `![alt](path)` at the cursor).
 - **External Disk-Change Monitoring:** Automatically reloads clean tabs when modified externally (preserving scroll and recording an undoable transaction as a safety net), shows an inline **Reload from Disk / Keep Mine** conflict banner when a dirty tab changes on disk, and keeps deleted files safely in memory with a **Save / Dismiss** banner.
-- **MarkText-Inspired Typography & Themes:** Bundled **Open Sans** (Regular, Italic, SemiBold, Bold) and **JetBrains Mono**, centered reading measure (`780px`), generous line rhythm (`1.65x`), Light ("Paper") and Dark ("Graphite") themes, zoom controls, and an interactive Outline sidebar.
+- **MarkText-Inspired Typography, Tabs & Smooth Scrolling:** Bundled **Open Sans** and **JetBrains Mono**, centered reading measure (`780px`), Light ("Paper") and Dark ("Graphite") themes, multi-document tabs with safe unsaved-close prompts, viewport-virtualized scrolling with an interactive vertical scrollbar, zoom controls, and a scrollable Outline sidebar toggled right from the top-left of the editor viewport.
 
 ## Quick Start
 
@@ -98,7 +98,7 @@ mark/
 │   ├── markdown/          # pulldown-cmark parser, contextual-reveal projection, syntect highlighting
 │   ├── math/              # MiTeX + Typst pure-Rust math rasterizer and LRU cache
 │   └── ui/                # GPUI custom editor Element, workspace View, MarkText themes, fonts
-└── tests/                 # Integration tests for history, Markdown projection, and math rendering
+└── tests/                 # Integration tests & on-demand large-document perf benchmark
 ```
 
 ## License

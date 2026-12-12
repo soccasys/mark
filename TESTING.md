@@ -42,6 +42,7 @@ cargo test
 | `formatting_commands_and_undo_work_cleanly` | Bold wrap/unwrap toggle, Heading H1 → H2 → toggle-off paragraph, clickable task checkbox `[ ]` ↔ `[x]` toggle, and undoability of each action. |
 | `smart_enter_continues_and_exits_lists_and_quotes` | Ordered list auto-increment (`1.` → `2.`), exiting list on empty item, task list continuation (`- [x]` → `- [ ]`), and blockquote continuation (`> `). |
 | `find_and_replace_all_is_single_undoable_transaction` | Case-insensitive multi-match search, atomic `replace_all`, single-step Undo restoring original casing, and Redo. |
+| `loading_new_document_always_advances_buffer_version` | Verifies replacing a buffer with `load_str` always yields a strictly new buffer version so parsed blocks and Outline refresh immediately. |
 | `randomized_undo_redo_invariant_stress_test` | Deterministic 250-operation fuzz test mixing typing, Unicode/emoji, backspaces, deletes, random cursor jumps, selections, bold toggles, and heading changes across random timestamps. Verifies UTF-8 char-boundary safety after every step, full unwind to exact initial text, and full redo to exact final text & selection. |
 
 ### 2.2 Markdown Parsing & Projection Suite (`tests/markdown_projection.rs`)
@@ -50,6 +51,7 @@ cargo test
 | :--- | :--- |
 | `parses_welcome_document_with_zero_line_gaps` | Parses `samples/welcome.md` and asserts **zero gaps and zero overlaps** across `0..buffer.line_count()`, plus detection of headings, outline items, blockquotes, task/ordered lists, Rust code blocks, display math, inline math, links, tables, thematic breaks, and footnotes. |
 | `parses_gfm_table_alignments_and_rows` | Verifies Left/Center/Right column alignments, header row flag, and exact cell extraction on GFM tables. |
+| `parses_toc_marker_as_dedicated_visual_block` | Verifies standalone `[TOC]` and `[[_TOC_]]` lines parse into `VisualBlockKind::TableOfContents`. |
 | `projection_hides_syntax_when_unfocused_and_reveals_when_focused` | Verifies delimiters (`**`, `*`, `` ` ``, `[...](url)`) hide when cursor is outside the span, and reveal ONLY for the span touched by the cursor while sibling spans remain hidden. |
 | `projection_inline_math_slots_and_utf8_byte_mapping_invariants` | Verifies collapsed inline math reserves NBSP slots, focused inline math reveals `$...$`, and every `display_text` char boundary maps monotonically to a valid UTF-8 buffer char boundary across accented characters and emoji. |
 | `syntax_highlighter_highlights_rust_code` | Verifies `syntect` produces non-empty highlight spans for Rust code in both Light and Dark themes. |
@@ -101,6 +103,17 @@ cargo test
 | `deleted_file_marks_dirty_and_shows_deleted_banner_without_losing_buffer` | External file deletion keeps buffer intact, marks tab dirty, flags `DeletedOnDisk`, and clears banner when re-saved. |
 | `self_save_and_identical_rewrite_produce_no_false_positives` | Mark's own saves and identical byte rewrites produce zero spurious external-change events. |
 
+### 2.8 Unit Tests & On-Demand Performance Benchmark
+
+- **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`):**
+  - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.
+  - `scrollbar_hidden_when_content_fits_viewport` & `scrollbar_geometry_and_drag_mapping_are_accurate` — verifies scrollbar visibility, thumb clamping, and drag-to-scroll mapping.
+- **Large-document profiler (`tests/perf_profile.rs`, `#[ignore]`):**
+  - Run on demand against any Markdown file:
+    ```bash
+    MARK_BENCH_FILE=path/to/large.md cargo test --test perf_profile -- --ignored --nocapture
+    ```
+
 ---
 
 ## 3. Core Invariants
@@ -124,10 +137,12 @@ Run `cargo run` (opens `samples/welcome.md`) and verify:
 - [ ] **Inline & Display Math:** Euler's identity and the quadratic formula render inline inside prose; clicking a display equation opens the source editor + live-updating Typst preview; editing `\sqrt{\pi}` updates the preview live; pressing `Ctrl+Z` reverts it.
 - [ ] **Interactive Task Checkboxes:** Clicking `- [ ]` toggles to checked blue box with `✓`; pressing `Ctrl+Z` unchecks it.
 - [ ] **GFM Tables:** Table renders with shaded header and column alignment when unfocused; clicking it reveals editable source + live table preview below.
-- [ ] **Outline Sidebar:** Clicking headings in the left Outline jumps and scrolls smoothly to that heading; `Ctrl+\` toggles sidebar visibility.
+- [ ] **Outline Sidebar & Scrollbar:** Clicking the top-left `☰` button in the editor viewport (or `Ctrl+\`) toggles the scrollable Outline sidebar; dragging the vertical scrollbar scrolls smoothly only while the left mouse button is held and stops immediately on release.
 - [ ] **Find Bar:** `Ctrl+F` opens find bar, typing highlights all matches, `Enter` cycles matches, `Esc` closes and returns focus to the editor.
-- [ ] **Themes & Zoom:** `Ctrl+Shift+D` switches cleanly between Light and Dark themes (including code highlighting and math foreground ink color); `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` scales fonts and math cleanly.
-- [ ] **File I/O & Dirty State:** Editing appends `•` to filename; `Ctrl+Z` back to original clears `•`; `Ctrl+S` saves cleanly via native dialog.
+- [ ] **Themes & Zoom:** `Ctrl+Shift+D` switches cleanly between Light and Dark themes (including code highlighting, math ink, and Mermaid diagrams); `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` scales fonts and math cleanly.
+- [ ] **File I/O & Dirty State:** Editing appends `•` to filename and enables the `Save` button; `Ctrl+Z` back to original clears `•` and disables `Save`; `Ctrl+S` saves cleanly via native dialog.
+- [ ] **Mermaid Diagrams & PDF Export:** Clicking a ```` ```mermaid ```` diagram opens the live source + preview card; `PDF ▾` exports crisp vector PDFs with optional clickable Table of Contents (`[TOC]` or `Export PDF + TOC`).
+- [ ] **Multi-Tab, Drag-and-Drop & External Changes:** Dropping `.md` files opens tabs; closing a dirty tab prompts inline `Save / Discard / Cancel`; external disk edits auto-reload clean tabs (undoable via `Ctrl+Z`) and prompt on dirty conflicts.
 - [ ] **Dead Keys / IME:** Typing accented characters (e.g., `é`, `à`, `ü`) works via system IME without corrupting offsets.
 
 ---
