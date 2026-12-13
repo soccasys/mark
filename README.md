@@ -82,12 +82,13 @@ Use `Ctrl` on Linux/Windows and `Cmd` on macOS:
 - [`SPECIFICATION.md`](SPECIFICATION.md) — Product goals, rationale, functional & non-functional requirements, and scope.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — Internal design, data structures, Markdown projection, MiTeX + Typst math pipeline, and GPUI rendering architecture.
 - [`TESTING.md`](TESTING.md) — Test strategy, automated suites, verified invariants, and manual QA plan.
+- [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) — Bundled fonts, assets embedded via `typst-assets`, and third-party license texts.
 
 ## Project Layout
 
 ```text
 mark/
-├── assets/fonts/          # Bundled Open Sans & JetBrains Mono TTFs (OFL-1.1)
+├── assets/fonts/          # Bundled Open Sans & JetBrains Mono TTFs + OFL-1.1 text
 ├── samples/welcome.md     # Built-in Markdown + LaTeX showcase document
 ├── src/
 │   ├── main.rs            # Application bootstrap, font registration, window setup
@@ -105,4 +106,8 @@ mark/
 
 Copyright (c) 2026 Socca Systems. Licensed under the [MIT License](LICENSE).
 
-Bundled fonts in `assets/fonts/` (Open Sans and JetBrains Mono) are distributed under the SIL Open Font License 1.1.
+The bundled fonts in `assets/fonts/` (Open Sans and JetBrains Mono) are unmodified
+upstream binaries distributed under the SIL Open Font License 1.1; their license
+text is included at [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt). Fonts and data
+embedded through `typst-assets`, and the licenses of all Rust dependencies, are
+covered in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
