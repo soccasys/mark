@@ -74,7 +74,9 @@ fn renders_multiple_mermaid_diagram_types_to_svg_and_gpui_bitmaps() {
 
             let inked = rendered
                 .rgba_premultiplied
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|px| px[3] > 20)
                 .count();
             assert!(inked > 50, "expected visible ink for {name}");

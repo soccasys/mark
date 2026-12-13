@@ -4,6 +4,8 @@
 
 Designed to feel clean and typographically polished like MarkText—without Electron, Chromium, or external TeX installations.
 
+![Mark WYSIWYG Markdown and LaTeX editor](assets/screenshot.png)
+
 ## Highlights
 
 - **Source-Truth Live Preview (WYSIWYG):** Your `.md` file is always the exact plain-text source of truth. Formatting syntax (`**`, `*`, `## `, `` ` ``, `[label](url)`, `$...$`) hides smoothly when you are reading and reveals automatically when your cursor enters the span.
@@ -88,7 +90,9 @@ Use `Ctrl` on Linux/Windows and `Cmd` on macOS:
 
 ```text
 mark/
-├── assets/fonts/          # Bundled Open Sans & JetBrains Mono TTFs + OFL-1.1 text
+├── assets/
+│   ├── fonts/             # Bundled Open Sans & JetBrains Mono TTFs + OFL-1.1 text
+│   └── screenshot.png     # Editor screenshot used in README.md
 ├── samples/welcome.md     # Built-in Markdown + LaTeX showcase document
 ├── src/
 │   ├── main.rs            # Application bootstrap, font registration, window setup

@@ -81,6 +81,7 @@ impl ProjectedLine {
 ///
 /// `inline_math_slots` returns the number of non-breaking spaces (`\u{00A0}`) to reserve
 /// for a collapsed inline math expression (or `None` to fall back to showing the LaTeX text).
+#[allow(clippy::too_many_arguments)]
 pub fn project_line<F>(
     line_text: &str,
     line_start_byte: usize,
@@ -298,9 +299,7 @@ where
                 latex: latex.clone(),
             });
 
-            for buf_local in mrange.start..mrange.end {
-                buf_to_display[buf_local] = disp_start;
-            }
+            buf_to_display[mrange.start..mrange.end].fill(disp_start);
             b = mrange.end;
             math_idx += 1;
             continue;

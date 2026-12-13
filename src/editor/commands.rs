@@ -40,6 +40,7 @@ impl EditorCore {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(text: &str) -> Self {
         Self {
             buffer: DocumentBuffer::from_str(text),

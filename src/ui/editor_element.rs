@@ -43,7 +43,7 @@ pub fn rendered_math_to_gpui(math: &RenderedMath) -> Option<GpuiMathImage> {
         return None;
     }
     let mut bytes = math.rgba_premultiplied.clone();
-    for px_bytes in bytes.chunks_exact_mut(4) {
+    for px_bytes in bytes.as_chunks_mut::<4>().0 {
         swap_rgba_pa_to_bgra(px_bytes);
     }
     let buf = RgbaImage::from_raw(math.width_px, math.height_px, bytes)?;
@@ -62,7 +62,7 @@ pub fn rendered_diagram_to_gpui(diagram: &RenderedDiagram) -> Option<GpuiMathIma
         return None;
     }
     let mut bytes = diagram.rgba_premultiplied.clone();
-    for px_bytes in bytes.chunks_exact_mut(4) {
+    for px_bytes in bytes.as_chunks_mut::<4>().0 {
         swap_rgba_pa_to_bgra(px_bytes);
     }
     let buf = RgbaImage::from_raw(diagram.width_px, diagram.height_px, bytes)?;
@@ -2341,6 +2341,7 @@ fn draw_paint_item(item: PaintItem, window: &mut Window, cx: &mut App) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_text_run(
     len: usize,
     family: &str,
@@ -2413,9 +2414,7 @@ fn build_runs_for_projection(
         };
         let color = if s.syntax_marker {
             theme.syntax_marker
-        } else if s.link || s.footnote_ref {
-            theme.accent
-        } else if s.math_source {
+        } else if s.link || s.footnote_ref || s.math_source {
             theme.accent
         } else if s.code {
             theme.code_text
@@ -3175,7 +3174,7 @@ fn load_local_image(
         .and_then(|bytes| image::load_from_memory(&bytes).ok())
         .map(|dyn_img| {
             let mut rgba = dyn_img.to_rgba8();
-            for px_bytes in rgba.chunks_exact_mut(4) {
+            for px_bytes in rgba.as_chunks_mut::<4>().0 {
                 px_bytes.swap(0, 2);
             }
             let frame = Frame::new(rgba);

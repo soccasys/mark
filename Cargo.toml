@@ -2,8 +2,13 @@
 name = "mark"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.92"
 description = "A fast, minimalist WYSIWYG Markdown and LaTeX editor built in Rust with GPUI"
 license = "MIT"
+repository = "https://github.com/soccasys/mark"
+readme = "README.md"
+keywords = ["markdown", "editor", "latex", "gpui", "wysiwyg"]
+categories = ["text-editors", "gui"]
 
 [dependencies]
 gpui = "0.3.0"

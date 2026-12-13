@@ -171,8 +171,10 @@ fn compile_typst_to_pdf(
         PdfExportError::TypstCompile(msg)
     })?;
 
-    let mut pdf_opts = PdfOptions::default();
-    pdf_opts.creator = Smart::Custom(Some("Mark (Typst)".to_string()));
+    let mut pdf_opts = PdfOptions {
+        creator: Smart::Custom(Some("Mark (Typst)".to_string())),
+        ..PdfOptions::default()
+    };
     if let Some(title) = &opts.title {
         pdf_opts.ident = Smart::Custom(title.clone());
     }
@@ -667,7 +669,7 @@ impl TypstConverter {
                 self.code_buf.clear();
                 self.code_lang = match kind {
                     CodeBlockKind::Fenced(lang) => {
-                        let first = lang.trim().split_whitespace().next().unwrap_or("");
+                        let first = lang.split_whitespace().next().unwrap_or("");
                         if first.is_empty() {
                             None
                         } else {

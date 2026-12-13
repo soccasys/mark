@@ -35,6 +35,7 @@ impl DocumentBuffer {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(text: &str) -> Self {
         let normalized = normalize_line_endings(text);
         Self {

@@ -362,10 +362,8 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
                     content_range: range,
                 });
             }
-            Event::Text(text) => {
-                if active_cell_start.is_some() {
-                    active_cell_text.push_str(&text);
-                }
+            Event::Text(text) if active_cell_start.is_some() => {
+                active_cell_text.push_str(&text);
             }
             _ => {}
         }

@@ -46,9 +46,10 @@ Notable asset bundling: `syntect` (with `default-fancy`) embeds Sublime Text
 syntax definitions and themes from the Sublime Text packages and community
 repositories, and `gpui` bundles platform rendering bindings.
 
-`gpui`, `gpui_platform`, `ropey`, `pulldown-cmark`, `mitex`, `typst`,
-`typst-layout`, `typst-pdf`, `typst-render`, `typst-assets`, `syntect`,
-`image`, `smallvec`, `unicode-segmentation`, `open` — and for tests: `tempfile`.
+`gpui`, `gpui_platform`, `ropey`, `pulldown-cmark`, `mitex`,
+`mermaid-rs-renderer`, `resvg`, `typst`, `typst-layout`, `typst-pdf`,
+`typst-render`, `typst-assets`, `syntect`, `image`, `smallvec`,
+`unicode-segmentation`, `open` — and for tests: `tempfile`.
 
 To print a version-pinned inventory of every transitive crate with its SPDX
 license — useful to ship alongside release binaries:

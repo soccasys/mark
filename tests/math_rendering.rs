@@ -58,7 +58,9 @@ fn typst_renders_display_and_inline_math_with_visible_ink() {
         // Verify non-transparent ink pixels were actually drawn.
         let inked_pixels = rendered
             .rgba_premultiplied
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|px| px[3] > 20)
             .count();
         assert!(

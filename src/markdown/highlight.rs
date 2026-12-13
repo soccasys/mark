@@ -14,13 +14,15 @@ pub struct HighlightSpan {
     pub rgba: u32,
 }
 
+type HighlightCache = HashMap<(u64, bool), Arc<Vec<Vec<HighlightSpan>>>>;
+
 pub struct SyntaxHighlighter {
     syntax_set: SyntaxSet,
     light_theme: Theme,
     dark_theme: Theme,
     /// Content-addressed cache keyed by `(content_hash, dark_mode)` so scrolling
     /// and edits elsewhere in a document never re-run `syntect`.
-    cache: Mutex<HashMap<(u64, bool), Arc<Vec<Vec<HighlightSpan>>>>>,
+    cache: Mutex<HighlightCache>,
 }
 
 static GLOBAL_HIGHLIGHTER: OnceLock<SyntaxHighlighter> = OnceLock::new();
