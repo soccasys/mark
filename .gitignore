@@ -1,5 +1,8 @@
 /target
-Cargo.lock
 *.swp
 *~
 .DS_Store
+
+# Default output name of `mark --export-pdf` (and the `PDF ▾` menu), which writes
+# to the current working directory when no destination is given.
+/*.pdf
