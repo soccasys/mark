@@ -383,7 +383,8 @@ impl Element for MarkdownEditorElement {
             let selection = tab.editor.selection;
             let sel_range = selection.range();
             let caret_byte = selection.head;
-            let scroll_y = tab.scroll_y;
+            let mut scroll_y = tab.scroll_y;
+            let pending_jump_byte = ws.pending_jump_byte.take();
             let find_matches = tab.editor.find_matches.clone();
             let active_match = tab.editor.active_match;
             let marked_range = tab.marked_range.clone();
@@ -435,6 +436,26 @@ impl Element for MarkdownEditorElement {
                         )
                     })
                     .collect();
+            }
+
+            // Apply any deferred cross-tab / post-layout heading jump immediately before
+            // virtualization so the target heading lands in view on the very first frame.
+            if let Some(target_byte) = pending_jump_byte {
+                let mut doc_y = 0.0_f32;
+                let mut found_y = None;
+                for (block, &h) in parsed_ref.blocks.iter().zip(height_cache.heights.iter()) {
+                    if target_byte <= block.byte_range.end {
+                        found_y = Some(doc_y);
+                        break;
+                    }
+                    doc_y += h;
+                }
+                let target_y = found_y.unwrap_or(doc_y);
+                let est_total_h =
+                    TOP_PADDING + height_cache.heights.iter().sum::<f32>() + BOTTOM_PADDING;
+                let est_max_scroll = (est_total_h - viewport_h).max(0.0);
+                scroll_y = (target_y - 24.0).clamp(0.0, est_max_scroll);
+                tab.scroll_y = scroll_y;
             }
 
             // Virtualization prefetch margin above and below the viewport.
@@ -2802,19 +2823,56 @@ fn register_link_hitboxes(
     line_height: Pixels,
     hit_regions: &mut Vec<HitRegion>,
 ) {
+    let lh_f: f32 = line_height.into();
+    let line_w: f32 = line_bounds.size.width.into();
     for link in &proj.links {
         if let (Some(p0), Some(p1)) = (
             wrapped.position_for_index(link.display_range.start, line_height),
             wrapped.position_for_index(link.display_range.end, line_height),
         ) {
-            let w = (p1.x - p0.x).max(px(12.0));
-            hit_regions.push(HitRegion::Link {
-                bounds: Bounds::new(
-                    point(line_bounds.left() + p0.x, line_bounds.top() + p0.y),
-                    size(w, line_height),
-                ),
-                url: link.url.clone(),
-            });
+            let y0: f32 = p0.y.into();
+            let y1: f32 = p1.y.into();
+            if (y1 - y0).abs() < lh_f * 0.5 {
+                let w = (p1.x - p0.x).max(px(12.0));
+                hit_regions.push(HitRegion::Link {
+                    bounds: Bounds::new(
+                        point(line_bounds.left() + p0.x, line_bounds.top() + p0.y),
+                        size(w, line_height),
+                    ),
+                    url: link.url.clone(),
+                });
+            } else {
+                // Multi-line wrapped link: emit one hitbox per visual line segment.
+                let first_w = (line_w - f32::from(p0.x)).max(12.0);
+                hit_regions.push(HitRegion::Link {
+                    bounds: Bounds::new(
+                        point(line_bounds.left() + p0.x, line_bounds.top() + p0.y),
+                        size(px(first_w), line_height),
+                    ),
+                    url: link.url.clone(),
+                });
+                let mut mid_y = y0 + lh_f;
+                while mid_y + lh_f * 0.5 < y1 {
+                    hit_regions.push(HitRegion::Link {
+                        bounds: Bounds::new(
+                            point(line_bounds.left(), line_bounds.top() + px(mid_y)),
+                            size(px(line_w), line_height),
+                        ),
+                        url: link.url.clone(),
+                    });
+                    mid_y += lh_f;
+                }
+                let end_x: f32 = p1.x.into();
+                if end_x > 0.5 {
+                    hit_regions.push(HitRegion::Link {
+                        bounds: Bounds::new(
+                            point(line_bounds.left(), line_bounds.top() + p1.y),
+                            size(px(end_x.max(12.0)), line_height),
+                        ),
+                        url: link.url.clone(),
+                    });
+                }
+            }
         }
     }
 }

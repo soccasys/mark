@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, Decorations, EntityInputHandler,
     ExternalPaths, FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point,
-    ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size, UTF16Selection, Window,
-    WindowControlArea, actions, canvas, div, point, prelude::*, px, rgb, transparent_black, white,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathPromptOptions, Pixels, Point, ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size,
+    UTF16Selection, Window, WindowControlArea, actions, canvas, div, point, prelude::*, px, rgb,
+    transparent_black, white,
 };
 
 use crate::diagram::{MermaidCache, MermaidCacheKey};
@@ -16,6 +17,7 @@ use crate::editor::{
     CloseTabOutcome, DiskPollEvent, EditKind, EditorCore, ExternalChange, Selection, TabManager,
 };
 use crate::export::{PdfExportOptions, export_markdown_to_pdf_file};
+use crate::markdown::{ResolvedLink, hover_preview_label, resolve_link};
 use crate::math::{MathCache, MathCacheKey};
 
 use super::editor_element::{GpuiMathImage, LayoutSnapshot, MarkdownEditorElement};
@@ -246,6 +248,51 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(default_key_bindings());
 }
 
+/// Visual emphasis level for status bar feedback messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusTone {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusMessage {
+    pub text: String,
+    pub tone: StatusTone,
+}
+
+impl StatusMessage {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: StatusTone::Info,
+        }
+    }
+
+    pub fn warning(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: StatusTone::Warning,
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: StatusTone::Error,
+        }
+    }
+}
+
+fn primary_link_modifier_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    }
+}
+
 pub struct MarkWorkspace {
     pub tabs: TabManager,
     pub focus_handle: FocusHandle,
@@ -259,6 +306,13 @@ pub struct MarkWorkspace {
     /// When dragging the vertical scrollbar thumb, stores the pointer's Y offset
     /// relative to the thumb's top edge so dragging is smooth without jumping.
     pub scrollbar_drag: Option<f32>,
+    /// Link currently hovered while Ctrl/Cmd is held, paired with its cached status preview.
+    pub hovered_link: Option<(String, StatusMessage)>,
+    last_mouse_position: Option<Point<Pixels>>,
+    link_modifier_held: bool,
+    /// Deferred target byte offset to scroll into view on the next `prepaint` (e.g. after
+    /// opening or switching tabs via a `file.md#section` link).
+    pub pending_jump_byte: Option<usize>,
     last_click_time: Option<Instant>,
     click_count: u8,
     pub layout_snapshot: LayoutSnapshot,
@@ -266,7 +320,7 @@ pub struct MarkWorkspace {
     pub ui_math_images: HashMap<MathCacheKey, GpuiMathImage>,
     pub mermaid_cache: MermaidCache,
     pub ui_mermaid_images: HashMap<MermaidCacheKey, GpuiMathImage>,
-    pub status_message: Option<String>,
+    pub status_message: Option<StatusMessage>,
 }
 
 impl MarkWorkspace {
@@ -321,6 +375,10 @@ impl MarkWorkspace {
             is_selecting: false,
             scrollbar_hovered: false,
             scrollbar_drag: None,
+            hovered_link: None,
+            last_mouse_position: None,
+            link_modifier_held: false,
+            pending_jump_byte: None,
             last_click_time: None,
             click_count: 0,
             layout_snapshot: LayoutSnapshot::default(),
@@ -342,17 +400,21 @@ impl MarkWorkspace {
             match ev {
                 DiskPollEvent::AutoReloaded { tab_id, label } => {
                     if tab_id == active_id {
-                        self.status_message = Some(format!("Reloaded {label} from disk"));
+                        self.status_message =
+                            Some(StatusMessage::info(format!("Reloaded {label} from disk")));
                     }
                 }
                 DiskPollEvent::Conflict { tab_id, label } => {
                     if tab_id == active_id {
-                        self.status_message = Some(format!("{label} changed on disk"));
+                        self.status_message =
+                            Some(StatusMessage::warning(format!("{label} changed on disk")));
                     }
                 }
                 DiskPollEvent::Deleted { tab_id, label } => {
                     if tab_id == active_id {
-                        self.status_message = Some(format!("{label} was removed from disk"));
+                        self.status_message = Some(StatusMessage::warning(format!(
+                            "{label} was removed from disk"
+                        )));
                     }
                 }
             }
@@ -375,13 +437,14 @@ impl MarkWorkspace {
                     .map(|(_, t)| t.tab_label())
                     .unwrap_or_else(|| "file".to_string());
                 self.ensure_parsed();
-                self.status_message = Some(format!("Reloaded {label} from disk"));
+                self.status_message =
+                    Some(StatusMessage::info(format!("Reloaded {label} from disk")));
                 window.notify_text_input_changed(&self.focus_handle);
                 cx.notify();
             }
             Ok(false) => {}
             Err(e) => {
-                self.status_message = Some(format!("Reload failed: {e}"));
+                self.status_message = Some(StatusMessage::error(format!("Reload failed: {e}")));
                 cx.notify();
             }
         }
@@ -432,6 +495,7 @@ impl MarkWorkspace {
     fn after_edit(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.ensure_parsed();
         self.status_message = None;
+        self.hovered_link = None;
         self.ensure_caret_visible();
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -448,6 +512,7 @@ impl MarkWorkspace {
         self.is_selecting = false;
         self.scrollbar_drag = None;
         self.scrollbar_hovered = false;
+        self.hovered_link = None;
         self.status_message = None;
         window.focus(&self.focus_handle, cx);
         window.notify_text_input_changed(&self.focus_handle);
@@ -858,7 +923,7 @@ impl MarkWorkspace {
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.new_tab();
         self.after_tab_switch(window, cx);
-        self.status_message = Some("New tab".into());
+        self.status_message = Some(StatusMessage::info("New tab"));
     }
 
     fn close_tab_action(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -904,10 +969,10 @@ impl MarkWorkspace {
                 Some(Ok(_)) => {
                     self.tabs.force_close_tab(tab_id);
                     self.after_tab_switch(window, cx);
-                    self.status_message = Some("Saved and closed".into());
+                    self.status_message = Some(StatusMessage::info("Saved and closed"));
                 }
                 Some(Err(e)) => {
-                    self.status_message = Some(format!("Save failed: {e}"));
+                    self.status_message = Some(StatusMessage::error(format!("Save failed: {e}")));
                     cx.notify();
                 }
                 None => {}
@@ -927,13 +992,14 @@ impl MarkWorkspace {
                             Some(Ok(p)) => {
                                 ws.tabs.force_close_tab(tab_id);
                                 ws.ensure_parsed();
-                                ws.status_message = Some(format!(
+                                ws.status_message = Some(StatusMessage::info(format!(
                                     "Saved {} and closed",
                                     p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-                                ));
+                                )));
                             }
                             Some(Err(e)) => {
-                                ws.status_message = Some(format!("Save failed: {e}"));
+                                ws.status_message =
+                                    Some(StatusMessage::error(format!("Save failed: {e}")));
                             }
                             None => {}
                         }
@@ -1021,13 +1087,14 @@ impl MarkWorkspace {
                                 );
                             }
                             Err(e) => {
-                                ws.status_message = Some(format!("Open failed: {e}"));
+                                ws.status_message =
+                                    Some(StatusMessage::error(format!("Open failed: {e}")));
                             }
                         }
                     }
                     if let Some(name) = last_opened {
                         ws.ensure_parsed();
-                        ws.status_message = Some(format!("Opened {name}"));
+                        ws.status_message = Some(StatusMessage::info(format!("Opened {name}")));
                     }
                     cx.notify();
                 });
@@ -1041,13 +1108,13 @@ impl MarkWorkspace {
             match self.editor_mut().save_to_file(None) {
                 Ok(p) => {
                     self.tabs.active_mut().refresh_disk_fingerprint();
-                    self.status_message = Some(format!(
+                    self.status_message = Some(StatusMessage::info(format!(
                         "Saved {}",
                         p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-                    ));
+                    )));
                 }
                 Err(e) => {
-                    self.status_message = Some(format!("Save failed: {e}"));
+                    self.status_message = Some(StatusMessage::error(format!("Save failed: {e}")));
                 }
             }
             cx.notify();
@@ -1081,13 +1148,14 @@ impl MarkWorkspace {
                         match tab.editor.save_to_file(Some(path)) {
                             Ok(p) => {
                                 tab.refresh_disk_fingerprint();
-                                ws.status_message = Some(format!(
+                                ws.status_message = Some(StatusMessage::info(format!(
                                     "Saved {}",
                                     p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-                                ));
+                                )));
                             }
                             Err(e) => {
-                                ws.status_message = Some(format!("Save failed: {e}"));
+                                ws.status_message =
+                                    Some(StatusMessage::error(format!("Save failed: {e}")));
                             }
                         }
                     }
@@ -1143,11 +1211,11 @@ impl MarkWorkspace {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = this.update(cx, |ws, cx| {
-                    ws.status_message = Some(if include_toc {
-                        "Exporting PDF with TOC…".to_string()
+                    ws.status_message = Some(StatusMessage::info(if include_toc {
+                        "Exporting PDF with TOC…"
                     } else {
-                        "Exporting PDF…".to_string()
-                    });
+                        "Exporting PDF…"
+                    }));
                     cx.notify();
                 });
 
@@ -1170,11 +1238,14 @@ impl MarkWorkspace {
                                 .file_name()
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("document.pdf");
-                            ws.status_message =
-                                Some(format!("Exported {name} ({:.1} KB)", bytes as f64 / 1024.0));
+                            ws.status_message = Some(StatusMessage::info(format!(
+                                "Exported {name} ({:.1} KB)",
+                                bytes as f64 / 1024.0
+                            )));
                         }
                         Err(err) => {
-                            ws.status_message = Some(format!("PDF export failed: {err}"));
+                            ws.status_message =
+                                Some(StatusMessage::error(format!("PDF export failed: {err}")));
                         }
                     }
                     cx.notify();
@@ -1244,6 +1315,9 @@ impl MarkWorkspace {
             let head = self.editor().selection.head;
             self.editor_mut().move_to(head, false);
             cx.notify();
+        } else if self.status_message.is_some() {
+            self.status_message = None;
+            cx.notify();
         }
     }
 
@@ -1279,13 +1353,11 @@ impl MarkWorkspace {
             return;
         }
 
-        // 1. Ctrl+Click / Cmd+Click opens links in system browser.
+        // 1. Ctrl+Click / Cmd+Click opens links (local Markdown tabs, in-doc sections, or OS handler).
         if (event.modifiers.control || event.modifiers.platform)
-            && let Some(url) = self.layout_snapshot.link_at(event.position)
+            && let Some(url) = self.layout_snapshot.link_at(event.position).map(str::to_string)
         {
-            let _ = open::that_detached(url);
-            self.status_message = Some(format!("Opened {url}"));
-            cx.notify();
+            self.open_link(&url, window, cx);
             return;
         }
 
@@ -1326,6 +1398,227 @@ impl MarkWorkspace {
         }
     }
 
+    fn open_link(&mut self, raw_url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.hovered_link = None;
+        self.ensure_parsed();
+        let active_file = self.tabs.active().editor.file_path.clone();
+        let cwd = std::env::current_dir().ok();
+        let resolved = resolve_link(raw_url, active_file.as_deref(), cwd.as_deref());
+
+        match resolved {
+            ResolvedLink::SameDocumentAnchor { fragment } => {
+                if let Some(item) = self
+                    .tabs
+                    .active()
+                    .parsed
+                    .find_heading_by_fragment(&fragment)
+                    .cloned()
+                {
+                    self.jump_to_byte(item.byte_offset, window, cx);
+                    let label = if item.title.is_empty() {
+                        format!("#{fragment}")
+                    } else {
+                        item.title
+                    };
+                    self.status_message = Some(StatusMessage::info(format!("Jumped to {label}")));
+                    cx.notify();
+                } else {
+                    self.status_message = Some(StatusMessage::error(format!(
+                        "Heading not found: #{fragment}"
+                    )));
+                    cx.notify();
+                }
+            }
+            ResolvedLink::MarkdownFile { path, fragment } => {
+                let prev_tab_id = self.tabs.active().id;
+                let was_already_open = self.tabs.find_by_path(&path).is_some();
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("document")
+                    .to_string();
+
+                match self.tabs.open_file(&path) {
+                    Ok(_) => {
+                        self.tabs.active_mut().ensure_parsed();
+                        let switched_tab = self.tabs.active().id != prev_tab_id;
+
+                        if let Some(frag) = fragment.filter(|f| !f.is_empty()) {
+                            if let Some(item) = self
+                                .tabs
+                                .active()
+                                .parsed
+                                .find_heading_by_fragment(&frag)
+                                .cloned()
+                            {
+                                if switched_tab {
+                                    self.editor_mut().move_to(item.byte_offset, false);
+                                    self.pending_jump_byte = Some(item.byte_offset);
+                                    self.after_tab_switch(window, cx);
+                                    let action = if was_already_open {
+                                        "Switched to"
+                                    } else {
+                                        "Opened"
+                                    };
+                                    self.status_message = Some(StatusMessage::info(format!(
+                                        "{action} {name}#{frag}"
+                                    )));
+                                } else {
+                                    self.jump_to_byte(item.byte_offset, window, cx);
+                                    let label = if item.title.is_empty() {
+                                        format!("#{frag}")
+                                    } else {
+                                        item.title
+                                    };
+                                    self.status_message =
+                                        Some(StatusMessage::info(format!("Jumped to {label}")));
+                                }
+                                cx.notify();
+                            } else {
+                                if switched_tab {
+                                    self.after_tab_switch(window, cx);
+                                }
+                                let action = if was_already_open {
+                                    "Switched to"
+                                } else {
+                                    "Opened"
+                                };
+                                self.status_message = Some(StatusMessage::warning(format!(
+                                    "{action} {name} — heading not found: #{frag}"
+                                )));
+                                cx.notify();
+                            }
+                        } else {
+                            if switched_tab {
+                                self.after_tab_switch(window, cx);
+                            }
+                            let action = if was_already_open {
+                                "Switched to"
+                            } else {
+                                "Opened"
+                            };
+                            self.status_message =
+                                Some(StatusMessage::info(format!("{action} {name}")));
+                            cx.notify();
+                        }
+                    }
+                    Err(e) => {
+                        self.status_message = Some(StatusMessage::error(format!(
+                            "Failed to open {name}: {e}"
+                        )));
+                        cx.notify();
+                    }
+                }
+            }
+            ResolvedLink::MissingLocalFile { display_target, .. } => {
+                self.status_message = Some(StatusMessage::error(format!(
+                    "File not found: {display_target}"
+                )));
+                cx.notify();
+            }
+            ResolvedLink::LocalExternalFile { path } => {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                match open::that_detached(&path) {
+                    Ok(()) => {
+                        self.status_message = Some(StatusMessage::info(format!("Opened {name}")));
+                    }
+                    Err(e) => {
+                        self.status_message = Some(StatusMessage::error(format!(
+                            "Failed to open {name}: {e}"
+                        )));
+                    }
+                }
+                cx.notify();
+            }
+            ResolvedLink::ExternalUrl { url } => {
+                if url.is_empty() {
+                    return;
+                }
+                match open::that_detached(&url) {
+                    Ok(()) => {
+                        self.status_message = Some(StatusMessage::info(format!("Opened {url}")));
+                    }
+                    Err(e) => {
+                        self.status_message = Some(StatusMessage::error(format!(
+                            "Failed to open {url}: {e}"
+                        )));
+                    }
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn update_hovered_link(&mut self) -> bool {
+        let next_url = if self.link_modifier_held
+            && self.scrollbar_drag.is_none()
+            && !self.is_selecting
+        {
+            self.last_mouse_position
+                .and_then(|pos| self.layout_snapshot.link_at(pos))
+                .map(str::to_string)
+        } else {
+            None
+        };
+
+        if self.hovered_link.as_ref().map(|(u, _)| u.as_str()) == next_url.as_deref() {
+            return false;
+        }
+
+        self.hovered_link = next_url.map(|url| {
+            let active_tab = self.tabs.active();
+            let active_file = active_tab.editor.file_path.as_deref();
+            let cwd = std::env::current_dir().ok();
+            let resolved = resolve_link(&url, active_file, cwd.as_deref());
+            let mod_label = primary_link_modifier_label();
+            let preview = match &resolved {
+                ResolvedLink::SameDocumentAnchor { fragment } => {
+                    if active_tab.parsed.find_heading_by_fragment(fragment).is_some() {
+                        StatusMessage::info(hover_preview_label(&resolved, mod_label))
+                    } else {
+                        StatusMessage::warning(format!("Heading not found: #{fragment}"))
+                    }
+                }
+                ResolvedLink::MissingLocalFile { display_target, .. } => {
+                    StatusMessage::error(format!("File not found: {display_target}"))
+                }
+                _ => StatusMessage::info(hover_preview_label(&resolved, mod_label)),
+            };
+            (url, preview)
+        });
+        true
+    }
+
+    fn on_modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.link_modifier_held = event.modifiers.control || event.modifiers.platform;
+        if self.update_hovered_link() {
+            cx.notify();
+        }
+    }
+
+    fn on_workspace_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.layout_snapshot.viewport_bounds.contains(&event.position) {
+            self.last_mouse_position = None;
+            if self.hovered_link.take().is_some() {
+                cx.notify();
+            }
+        }
+    }
+
     fn on_editor_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -1333,6 +1626,8 @@ impl MarkWorkspace {
         cx: &mut Context<Self>,
     ) {
         let left_held = event.pressed_button == Some(MouseButton::Left);
+        self.last_mouse_position = Some(event.position);
+        self.link_modifier_held = event.modifiers.control || event.modifiers.platform;
 
         if let Some(grab_offset) = self.scrollbar_drag {
             if !left_held {
@@ -1352,21 +1647,29 @@ impl MarkWorkspace {
             .layout_snapshot
             .scrollbar
             .is_some_and(|sb| sb.track_bounds.contains(&event.position));
+        let mut needs_notify = false;
         if over_sb != self.scrollbar_hovered {
             self.scrollbar_hovered = over_sb;
-            cx.notify();
+            needs_notify = true;
         }
 
         if self.is_selecting {
             if !left_held {
                 self.is_selecting = false;
-                return;
-            }
-            if let Some(offset) = self.layout_snapshot.buffer_offset_for_point(event.position) {
+            } else if let Some(offset) = self.layout_snapshot.buffer_offset_for_point(event.position)
+            {
                 self.editor_mut().move_to(offset, true);
                 window.notify_text_selection_changed(&self.focus_handle);
-                cx.notify();
+                needs_notify = true;
             }
+        }
+
+        if self.update_hovered_link() {
+            needs_notify = true;
+        }
+
+        if needs_notify {
+            cx.notify();
         }
     }
 
@@ -1407,19 +1710,22 @@ impl MarkWorkspace {
         let summary = self.tabs.open_dropped_paths(paths.paths());
         if !summary.opened_files.is_empty() {
             self.after_tab_switch(window, cx);
-            self.status_message = Some(if summary.opened_files.len() == 1 {
+            self.status_message = Some(StatusMessage::info(if summary.opened_files.len() == 1 {
                 format!("Opened {}", summary.opened_files[0])
             } else {
                 format!("Opened {} files", summary.opened_files.len())
-            });
+            }));
         } else if !summary.inserted_images.is_empty() {
             self.after_edit(window, cx);
-            self.status_message = Some(format!("Inserted {}", summary.inserted_images[0]));
+            self.status_message = Some(StatusMessage::info(format!(
+                "Inserted {}",
+                summary.inserted_images[0]
+            )));
         } else if !summary.skipped.is_empty() {
-            self.status_message = Some(format!(
+            self.status_message = Some(StatusMessage::warning(format!(
                 "Unsupported file: {}",
                 summary.skipped.join(", ")
-            ));
+            )));
             cx.notify();
         }
     }
@@ -1437,6 +1743,8 @@ impl MarkWorkspace {
         } else if let Some(doc_y) = self.tabs.active().y_offset_for_byte(byte_offset) {
             let scroll = &mut self.tabs.active_mut().scroll_y;
             *scroll = (doc_y - 24.0).clamp(0.0, max_scroll);
+        } else {
+            self.pending_jump_byte = Some(byte_offset);
         }
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -1683,10 +1991,17 @@ impl Render for MarkWorkspace {
         let find_match_count = active_tab.editor.find_matches.len();
         let find_active_match = active_tab.editor.active_match;
 
-        let status_hint = self
-            .status_message
-            .clone()
-            .unwrap_or_else(|| "Ctrl+T New Tab · Ctrl+W Close · Ctrl+Shift+E PDF".to_string());
+        let (status_display, is_link_preview) =
+            if let Some((_, preview)) = self.hovered_link.as_ref() {
+                (preview.clone(), true)
+            } else if let Some(msg) = self.status_message.as_ref() {
+                (msg.clone(), false)
+            } else {
+                (
+                    StatusMessage::info("Ctrl+T New Tab · Ctrl+W Close · Ctrl+Shift+E PDF"),
+                    false,
+                )
+            };
 
         let toolbar_btn = |label: &'static str, enabled: bool| {
             div()
@@ -2380,6 +2695,37 @@ impl Render for MarkWorkspace {
         });
 
         // Bottom subtle status bar
+        let warn_color: Hsla = if theme.mode.is_dark() {
+            rgb(0xfbbf24).into()
+        } else {
+            rgb(0xb45309).into()
+        };
+        let status_pill = match status_display.tone {
+            StatusTone::Error => div()
+                .px_2()
+                .rounded(px(4.0))
+                .bg(theme.math_error.opacity(0.10))
+                .border_1()
+                .border_color(theme.math_error.opacity(0.28))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.math_error)
+                .child(status_display.text),
+            StatusTone::Warning => div()
+                .px_2()
+                .rounded(px(4.0))
+                .bg(warn_color.opacity(0.12))
+                .border_1()
+                .border_color(warn_color.opacity(0.30))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(warn_color)
+                .child(status_display.text),
+            StatusTone::Info if is_link_preview => div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.accent)
+                .child(status_display.text),
+            StatusTone::Info => div().text_color(theme.muted).child(status_display.text),
+        };
+
         let status_bar = div()
             .h(px(26.0))
             .w_full()
@@ -2397,9 +2743,15 @@ impl Render for MarkWorkspace {
                 "Ln {ln}, Col {col}   ·   {words} words   ·   {chars} chars   ·   {tab_count} {}",
                 if tab_count == 1 { "tab" } else { "tabs" }
             ))
-            .child(format!(
-                "{status_hint}   ·   {zoom_pct}%   ·   Markdown + LaTeX"
-            ));
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(status_pill)
+                    .child(format!("·   {zoom_pct}%   ·   Markdown + LaTeX")),
+            );
 
         // Native-feeling Titlebar:
         // - Linux (Wayland CSD): custom drag bar + right-side Min/Max/Close
@@ -2547,6 +2899,8 @@ impl Render for MarkWorkspace {
                 style.border_2().border_color(theme.accent)
             })
             .on_drop(cx.listener(Self::on_external_paths_drop))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+            .on_mouse_move(cx.listener(Self::on_workspace_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))
             // Bind all actions
@@ -2656,6 +3010,8 @@ impl Render for MarkWorkspace {
                             .bg(theme.bg)
                             .cursor(if self.scrollbar_hovered || self.scrollbar_drag.is_some() {
                                 CursorStyle::Arrow
+                            } else if self.hovered_link.is_some() {
+                                CursorStyle::PointingHand
                             } else {
                                 CursorStyle::IBeam
                             })

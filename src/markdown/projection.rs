@@ -213,7 +213,12 @@ where
                     content_end..local_end,
                     span_focused,
                 );
-                raw_links.push((content_start..content_end, span.range.clone(), url.clone()));
+                let hit_local = if span_focused {
+                    local_start..local_end
+                } else {
+                    content_start..content_end
+                };
+                raw_links.push((hit_local, span.range.clone(), url.clone()));
             }
             InlineKind::Image { .. } => {
                 for s in &mut styles[local_start..local_end] {

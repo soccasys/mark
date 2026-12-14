@@ -4,6 +4,11 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 
 use crate::editor::DocumentBuffer;
 
+use super::links::{
+    SlugDeduplicator, extract_heading_title_and_custom_id, find_heading_for_fragment, gfm_slug,
+    heading_plain_text,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableAlignment {
     None,
@@ -51,6 +56,10 @@ pub struct InlineSpan {
 pub struct OutlineItem {
     pub level: u8,
     pub title: String,
+    /// Unique GitHub/GFM-compatible heading anchor slug (e.g. `"getting-started"`, `"notes-1"`).
+    pub slug: String,
+    /// Optional explicit `{#custom-id}` heading attribute.
+    pub custom_id: Option<String>,
     pub byte_offset: usize,
     pub line_idx: usize,
 }
@@ -139,6 +148,10 @@ impl ParsedDocument {
             .iter()
             .filter(|span| span.range.end > byte_range.start)
             .collect()
+    }
+    /// Finds the heading matching a `#fragment` anchor (supports `{#custom-id}` and GFM slugs).
+    pub fn find_heading_by_fragment(&self, fragment: &str) -> Option<&OutlineItem> {
+        find_heading_for_fragment(&self.outline, fragment)
     }
 }
 
@@ -381,6 +394,7 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
     let line_count = buffer.line_count();
     let mut blocks = Vec::new();
     let mut outline = Vec::new();
+    let mut slug_dedup = SlugDeduplicator::default();
 
     // Map table start line -> (end_line_excl, alignments, rows)
     let mut table_by_start_line: std::collections::HashMap<
@@ -537,10 +551,15 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
         // 4. Single-line block classification
         let kind = classify_single_line(&line_text, line_range_bytes.start);
         if let VisualBlockKind::Heading { level, prefix_len } = &kind {
-            let title = line_text[*prefix_len..].trim().to_string();
+            let (title, custom_id) = extract_heading_title_and_custom_id(&line_text[*prefix_len..]);
+            let plain = heading_plain_text(&title);
+            let base_slug = gfm_slug(&plain);
+            let slug = slug_dedup.next_slug(&base_slug);
             outline.push(OutlineItem {
                 level: *level,
                 title,
+                slug,
+                custom_id,
                 byte_offset: line_range_bytes.start,
                 line_idx,
             });

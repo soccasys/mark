@@ -39,7 +39,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 
 ### 3.3 Full Markdown (CommonMark + GFM) Support
 - **FR-11:** ATX Headings (`H1`–`H6`) with scaled typographic hierarchy and subtle rules under H1/H2, plus `Ctrl+1`–`Ctrl+6` / `Ctrl+0` shortcuts.
-- **FR-12:** Inline formatting with contextual syntax hiding/reveal: **bold**, *italic*, ***bold italic***, ~~strikethrough~~, `inline code`, [links](https://example.com) (`Ctrl+Click` to open), and footnote references (`[^1]`).
+- **FR-12:** Inline formatting with contextual syntax hiding/reveal: **bold**, *italic*, ***bold italic***, ~~strikethrough~~, `inline code`, [links](https://example.com) (`Ctrl+Click` / `Cmd+Click` opens local Markdown files in tabs or switches to an already-open tab, jumps to `#section` headings within the current or target document via GFM slugs / `{#custom-id}`, and opens external URLs/files via the OS default handler), and footnote references (`[^1]`).
 - **FR-13:** Blockquotes (`> `, including nested quotes) rendered with soft vertical accent bars and smart `Enter` continuation.
 - **FR-14:** Bullet lists (`-`, `*`, `+`), ordered lists (`1.`), and interactive GFM task lists (`- [ ]`, `- [x]`) with:
   - Hanging indents and nested depths (`Tab` / `Shift+Tab`).
