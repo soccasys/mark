@@ -1,15 +1,14 @@
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, Decorations, EntityInputHandler,
     ExternalPaths, FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla, KeyBinding,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathPromptOptions, Pixels, Point, ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size,
-    UTF16Selection, Window, WindowControlArea, actions, canvas, div, point, prelude::*, px, rgb,
-    transparent_black, white,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size, UTF16Selection, Window,
+    WindowControlArea, actions, canvas, div, point, prelude::*, px, rgb, transparent_black, white,
 };
 
 use crate::diagram::{MermaidCache, MermaidCacheKey};
@@ -291,6 +290,34 @@ fn primary_link_modifier_label() -> &'static str {
     } else {
         "Ctrl"
     }
+}
+
+/// Resolves an absolute starting directory for native Open / Save / Export file dialogs:
+/// 1. Parent directory of `active_file` (resolved to an absolute path even for relative CLI paths
+///    such as `mark README.md` or `mark docs/guide.md`).
+/// 2. Otherwise `fallback_dir` (typically `std::env::current_dir()`).
+pub fn dialog_starting_dir(active_file: Option<&Path>, fallback_dir: Option<&Path>) -> PathBuf {
+    let fallback = fallback_dir
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    if let Some(file_path) = active_file {
+        let abs_file = if file_path.is_absolute() {
+            file_path.to_path_buf()
+        } else {
+            fallback.join(file_path)
+        };
+        let resolved_file = abs_file.canonicalize().unwrap_or(abs_file);
+        if let Some(parent) = resolved_file.parent()
+            && !parent.as_os_str().is_empty()
+            && parent.is_dir()
+        {
+            return parent.to_path_buf();
+        }
+    }
+
+    fallback.canonicalize().unwrap_or(fallback)
 }
 
 pub struct MarkWorkspace {
@@ -1066,14 +1093,28 @@ impl MarkWorkspace {
     }
 
     fn open_file(&mut self, _: &OpenFile, _window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Open Markdown File(s)".into()),
-        });
+        let dir = dialog_starting_dir(
+            self.editor().file_path.as_deref(),
+            std::env::current_dir().ok().as_deref(),
+        );
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Open Markdown File(s)")
+            .set_directory(&dir)
+            .add_filter(
+                "Markdown Files",
+                &["md", "markdown", "mdown", "mkd", "mkdn", "mdx"],
+            )
+            .add_filter("All Files", &["*"]);
+
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
+            if let Some(handles) = dialog.pick_files().await {
+                let paths: Vec<PathBuf> = handles
+                    .into_iter()
+                    .map(|h| h.path().to_path_buf())
+                    .collect();
+                if paths.is_empty() {
+                    return;
+                }
                 let _ = this.update(cx, |ws, cx| {
                     let mut last_opened = None;
                     for path in paths {
@@ -1125,14 +1166,10 @@ impl MarkWorkspace {
 
     fn save_file_as(&mut self, _: &SaveFileAs, _window: &mut Window, cx: &mut Context<Self>) {
         let active_id = self.tabs.active().id;
-        let dir = self
-            .editor()
-            .file_path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
+        let dir = dialog_starting_dir(
+            self.editor().file_path.as_deref(),
+            std::env::current_dir().ok().as_deref(),
+        );
         let suggested = self
             .editor()
             .file_path
@@ -1182,14 +1219,10 @@ impl MarkWorkspace {
     }
 
     fn start_pdf_export(&mut self, include_toc: bool, cx: &mut Context<Self>) {
-        let dir = self
-            .editor()
-            .file_path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
+        let dir = dialog_starting_dir(
+            self.editor().file_path.as_deref(),
+            std::env::current_dir().ok().as_deref(),
+        );
         let stem = self
             .editor()
             .file_path
@@ -3224,11 +3257,43 @@ fn resize_edge(pos: Point<Pixels>, shadow_size: Pixels, size: Size<Pixels>) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::default_key_bindings;
+    use std::path::Path;
+
+    use super::{default_key_bindings, dialog_starting_dir};
 
     #[test]
     fn all_default_key_bindings_parse_cleanly() {
         let bindings = default_key_bindings();
         assert!(!bindings.is_empty());
+    }
+
+    #[test]
+    fn dialog_starting_dir_prefers_active_file_parent_and_resolves_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let readme = root.join("README.md");
+        let guide = docs.join("guide.md");
+        std::fs::write(&readme, "# Readme\n").unwrap();
+        std::fs::write(&guide, "# Guide\n").unwrap();
+
+        // Absolute active file -> its parent directory.
+        assert_eq!(dialog_starting_dir(Some(&guide), Some(&root)), docs);
+
+        // Bare relative CLI filename (`mark README.md`) -> absolute launch dir, not `""`.
+        assert_eq!(
+            dialog_starting_dir(Some(Path::new("README.md")), Some(&root)),
+            root
+        );
+
+        // Relative nested CLI path (`mark docs/guide.md`) -> absolute `<launch>/docs`.
+        assert_eq!(
+            dialog_starting_dir(Some(Path::new("docs/guide.md")), Some(&root)),
+            docs
+        );
+
+        // No active file (untitled tab) -> launch directory.
+        assert_eq!(dialog_starting_dir(None, Some(&root)), root);
     }
 }
