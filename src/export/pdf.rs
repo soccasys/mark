@@ -303,6 +303,7 @@ fn build_typst_document(
 
     let paper = escape_typst_string(&opts.paper);
     let font_size = opts.font_size_pt.clamp(7.0, 24.0);
+    let code_block_size = (font_size * 0.87).max(6.5);
 
     let header = format!(
         r##"{title_meta}#set page(
@@ -316,14 +317,16 @@ fn build_typst_document(
   size: {font_size:.1}pt,
   fill: rgb("#2c313a"),
 )
-#set par(leading: 0.72em, spacing: 0.95em, justify: false)
+#set par(leading: 0.72em, spacing: 0.95em, justify: true)
+#show heading: set par(justify: false)
+#show table.cell: set par(justify: false)
 #show link: it => std.text(fill: rgb("#2563eb"), it)
 #show raw.where(block: false): it => box(
   fill: rgb("#f0f2f6"),
-  inset: (x: 3.5pt, y: 0pt),
-  outset: (y: 2.5pt),
-  radius: 3pt,
-  std.text(font: ("JetBrains Mono", "DejaVu Sans Mono"), size: 0.88em, fill: rgb("#24292f"), it),
+  inset: (x: 2.5pt, y: 0pt),
+  outset: (y: 2pt),
+  radius: 2.5pt,
+  std.text(font: ("JetBrains Mono", "DejaVu Sans Mono"), size: 1.21em, fill: rgb("#24292f"), it),
 )
 #show raw.where(block: true): it => block(
   width: 100%,
@@ -332,11 +335,11 @@ fn build_typst_document(
   inset: 10pt,
   radius: 5pt,
   breakable: true,
-  std.text(font: ("JetBrains Mono", "DejaVu Sans Mono"), size: 8.6pt, fill: rgb("#24292f"), it),
+  std.text(font: ("JetBrains Mono", "DejaVu Sans Mono"), size: {code_block_size:.2}pt, fill: rgb("#24292f"), it),
 )
 #show heading.where(level: 1): it => block(
-  above: 1.4em,
-  below: 0.85em,
+  above: 1.7em,
+  below: 1.05em,
   sticky: true,
   [
     #std.text(size: 1.9em, weight: "bold", fill: rgb("#1a1e24"), it.body)
@@ -345,8 +348,8 @@ fn build_typst_document(
   ],
 )
 #show heading.where(level: 2): it => block(
-  above: 1.25em,
-  below: 0.7em,
+  above: 1.55em,
+  below: 0.95em,
   sticky: true,
   [
     #std.text(size: 1.45em, weight: "bold", fill: rgb("#1a1e24"), it.body)
@@ -355,26 +358,26 @@ fn build_typst_document(
   ],
 )
 #show heading.where(level: 3): it => block(
-  above: 1.1em,
-  below: 0.55em,
+  above: 1.5em,
+  below: 1.05em,
   sticky: true,
   std.text(size: 1.22em, weight: "semibold", fill: rgb("#1a1e24"), it.body),
 )
 #show heading.where(level: 4): it => block(
-  above: 1.0em,
-  below: 0.45em,
+  above: 1.3em,
+  below: 0.9em,
   sticky: true,
   std.text(size: 1.08em, weight: "semibold", fill: rgb("#1a1e24"), it.body),
 )
 #show heading.where(level: 5): it => block(
-  above: 0.9em,
-  below: 0.4em,
+  above: 1.15em,
+  below: 0.8em,
   sticky: true,
   std.text(size: 1.0em, weight: "semibold", fill: rgb("#2c313a"), it.body),
 )
 #show heading.where(level: 6): it => block(
-  above: 0.9em,
-  below: 0.4em,
+  above: 1.1em,
+  below: 0.8em,
   sticky: true,
   std.text(size: 0.92em, weight: "semibold", fill: rgb("#6b7280"), it.body),
 )
@@ -494,6 +497,17 @@ impl TypstConverter {
         }
     }
 
+    fn list_cont_indent(&self) -> String {
+        "  ".repeat(self.list_stack.len())
+    }
+
+    fn ensure_list_continuation_indent(&mut self) {
+        if !self.list_stack.is_empty() && self.cell_buf.is_none() && self.out.ends_with('\n') {
+            let indent = self.list_cont_indent();
+            self.out.push_str(&indent);
+        }
+    }
+
     fn emit_toc(&mut self) {
         let depth = self.toc_depth.clamp(1, 6);
         let after = if self.toc_page_break {
@@ -542,22 +556,29 @@ impl TypstConverter {
                             .as_deref()
                             .is_some_and(|l| l.eq_ignore_ascii_case("mermaid"));
 
+                        let in_list = !self.list_stack.is_empty() && self.cell_buf.is_none();
+                        let cont_indent = if in_list {
+                            self.list_cont_indent()
+                        } else {
+                            String::new()
+                        };
+                        let trailing = if in_list { "\n" } else { "\n\n" };
                         if is_mermaid && let Ok(svg) = render_mermaid_to_svg(code, false) {
                             let vpath = format!("assets/mermaid_{}.svg", self.img_counter);
                             self.img_counter += 1;
                             self.files.insert(vpath.clone(), svg.into_bytes());
                             self.target().push_str(&format!(
-                                "\n#std.align(center, block(above: 0.9em, below: 0.9em, image(\"{vpath}\", width: 92%)))\n\n"
+                                "\n{cont_indent}#std.align(center, block(above: 0.9em, below: 0.9em, image(\"{vpath}\", width: 92%))){trailing}"
                             ));
                         } else {
                             let escaped = escape_typst_string(code);
                             let snippet = match &self.code_lang {
                                 Some(lang) if !lang.is_empty() => format!(
-                                    "\n#raw(block: true, lang: \"{}\", \"{}\")\n\n",
+                                    "\n{cont_indent}#raw(block: true, lang: \"{}\", \"{}\"){trailing}",
                                     escape_typst_string(lang),
                                     escaped
                                 ),
-                                _ => format!("\n#raw(block: true, \"{escaped}\")\n\n"),
+                                _ => format!("\n{cont_indent}#raw(block: true, \"{escaped}\"){trailing}"),
                             };
                             self.target().push_str(&snippet);
                         }
@@ -584,14 +605,17 @@ impl TypstConverter {
                 Event::Start(tag) => self.start_tag(tag),
                 Event::End(tag_end) => self.end_tag(tag_end),
                 Event::Text(text) => {
+                    self.ensure_list_continuation_indent();
                     let escaped = escape_typst_markup(text);
                     self.target().push_str(&escaped);
                 }
                 Event::Code(code) => {
+                    self.ensure_list_continuation_indent();
                     let escaped = escape_typst_string(code);
                     self.target().push_str(&format!("#raw(\"{escaped}\")"));
                 }
                 Event::InlineMath(latex) => {
+                    self.ensure_list_continuation_indent();
                     let snippet = self.render_math_snippet(latex, false);
                     self.target().push_str(&snippet);
                 }
@@ -600,10 +624,17 @@ impl TypstConverter {
                     self.target().push_str(&snippet);
                 }
                 Event::SoftBreak => {
-                    self.target().push(' ');
+                    if self.list_stack.is_empty() || !self.target().ends_with('\n') {
+                        self.target().push(' ');
+                    }
                 }
                 Event::HardBreak => {
-                    self.target().push_str(" \\\n");
+                    let indent = if !self.list_stack.is_empty() && self.cell_buf.is_none() {
+                        self.list_cont_indent()
+                    } else {
+                        String::new()
+                    };
+                    self.target().push_str(&format!(" \\\n{indent}"));
                 }
                 Event::Rule => {
                     self.target()
@@ -680,7 +711,10 @@ impl TypstConverter {
                 };
             }
             Tag::List(first_num) => {
-                if self.list_stack.is_empty() {
+                if !self.target().ends_with('\n') {
+                    self.target().push('\n');
+                }
+                if self.list_stack.is_empty() && !self.target().ends_with("\n\n") {
                     self.target().push('\n');
                 }
                 self.list_stack.push(ListState {
@@ -688,6 +722,9 @@ impl TypstConverter {
                 });
             }
             Tag::Item => {
+                if !self.target().ends_with('\n') {
+                    self.target().push('\n');
+                }
                 let depth = self.list_stack.len().saturating_sub(1);
                 let ordered = self
                     .list_stack
@@ -698,10 +735,20 @@ impl TypstConverter {
                 let marker = if ordered { "+ " } else { "- " };
                 self.target().push_str(&format!("{indent}{marker}"));
             }
-            Tag::Strong => self.target().push_str("#strong["),
-            Tag::Emphasis => self.target().push_str("#emph["),
-            Tag::Strikethrough => self.target().push_str("#strike["),
+            Tag::Strong => {
+                self.ensure_list_continuation_indent();
+                self.target().push_str("#strong[");
+            }
+            Tag::Emphasis => {
+                self.ensure_list_continuation_indent();
+                self.target().push_str("#emph[");
+            }
+            Tag::Strikethrough => {
+                self.ensure_list_continuation_indent();
+                self.target().push_str("#strike[");
+            }
             Tag::Link { dest_url, .. } => {
+                self.ensure_list_continuation_indent();
                 let url = escape_typst_string(dest_url);
                 self.target().push_str(&format!("#link(\"{url}\")["));
             }
@@ -817,9 +864,17 @@ impl TypstConverter {
             Err(_) => false,
         };
 
+        let in_list = !self.list_stack.is_empty() && self.cell_buf.is_none();
+        let cont_indent = if in_list {
+            self.list_cont_indent()
+        } else {
+            String::new()
+        };
+        let trailing = if in_list { "\n" } else { "\n\n" };
+
         if valid && let Ok(typst_math) = converted {
             if display {
-                format!("\n$ {} $\n\n", typst_math.trim())
+                format!("\n{cont_indent}$ {} ${trailing}", typst_math.trim())
             } else {
                 format!("${}$", typst_math.trim())
             }
@@ -827,7 +882,7 @@ impl TypstConverter {
             let escaped = escape_typst_string(trimmed);
             if display {
                 format!(
-                    "\n#block(fill: rgb(\"#fef2f2\"), stroke: 0.5pt + rgb(\"#fca5a5\"), inset: 8pt, radius: 4pt, std.text(fill: rgb(\"#dc2626\"), raw(\"{escaped}\")))\n\n"
+                    "\n{cont_indent}#block(fill: rgb(\"#fef2f2\"), stroke: 0.5pt + rgb(\"#fca5a5\"), inset: 8pt, radius: 4pt, std.text(fill: rgb(\"#dc2626\"), raw(\"{escaped}\"))){trailing}"
                 )
             } else {
                 format!("#std.text(fill: rgb(\"#dc2626\"), raw(\"{escaped}\"))")

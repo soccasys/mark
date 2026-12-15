@@ -134,3 +134,43 @@ All tests pass.
     assert!(pdf_auto.starts_with(b"%PDF-"));
     assert!(pdf_auto.len() > 10_000);
 }
+
+#[test]
+fn pdf_export_justifies_prose_spaces_h3_cleanly_and_preserves_list_numbering_across_math() {
+    let md = r#"### 7.3.1 Vectoring
+
+Intro paragraph under H3.
+
+1.  **First Step:**
+    $$a = b + c$$
+    continuation text inside item 1.
+2.  **Second Step:**
+    $$d = e$$
+*   **Parent Bullet:**
+    1.  *Nested First:* text
+    2.  *Nested Second:* text
+"#;
+    let (typst_src, _) = markdown_to_typst(md, &PdfExportOptions::default());
+
+    // Justified body prose with ragged-right headings & table cells.
+    assert!(typst_src.contains("#set par(leading: 0.72em, spacing: 0.95em, justify: true)"));
+    assert!(typst_src.contains("#show heading: set par(justify: false)"));
+    assert!(typst_src.contains("#show table.cell: set par(justify: false)"));
+
+    // H3 spacing below is comfortably above line leading, and inline code matches body x-height
+    // (canceling Typst's default 0.8em raw scale via 1.21em).
+    assert!(typst_src.contains("#show heading.where(level: 3): it => block(\n  above: 1.5em,\n  below: 1.05em,"));
+    assert!(typst_src.contains("size: 1.21em"));
+
+    // Display math inside a list item is indented so Typst does not break ordered list numbering.
+    assert!(typst_src.contains("\n  $ "));
+    assert!(!typst_src.contains("\n$ "));
+    assert!(typst_src.contains("\n  continuation text inside item 1."));
+
+    // Nested ordered list starts on its own indented line (not glued onto parent bullet).
+    assert!(typst_src.contains("#strong[Parent Bullet:]\n  + #emph[Nested First:]"));
+
+    let pdf = export_markdown_to_pdf(md, &PdfExportOptions::default())
+        .expect("PDF with nested lists and math inside ordered items should compile cleanly");
+    assert!(pdf.starts_with(b"%PDF-"));
+}
