@@ -126,7 +126,15 @@ cargo test
 | `cell_br_splitting_and_contextual_reveal_and_sanitization` | Verifies `<br>` / `<br/>` / `<br />` splitting (ignoring `` `<br>` `` in inline code), contextual `<br>` reveal, inline link projection inside cells, and `|` / `\n` input sanitization. |
 | `content_weighted_column_widths_respect_bounds_and_sum_to_total` | Verifies proportional column sizing with min/max clamps and exact total width sum across 3-column and 10-column tables. |
 
-### 2.10 Unit Tests & On-Demand Performance Benchmark
+### 2.10 Diagnostics & Headless CLI Linter Suite (`tests/lint_and_diagnostics.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `localizes_common_latex_errors_accurately` | Verifies `localize_latex_error` & `MathEngine::validate_latex` localize unclosed/extra braces, unmatched `\left`/`\right`, and unknown MiTeX/Typst macros (`\frca`), and verifies `\partial`, `\!`, and `\pmod{...}` compile cleanly in Typst 0.15. |
+| `linter_classifies_math_and_mermaid_as_errors_and_links_as_warnings` | Verifies `lint_markdown_files` classifies inline/display math and Mermaid failures as `Error`s and broken local links, same-file/cross-file `#section` anchors, and missing local images as `Warning`s, plus human caret output and JSON output. |
+| `strict_mode_distinguishes_warnings_from_errors_and_welcome_sample_has_zero_errors` | Verifies `has_failures(strict)` behavior and confirms `samples/welcome.md` passes with zero math/Mermaid errors. |
+
+### 2.11 Unit Tests & On-Demand Performance Benchmark
 
 - **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`):**
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.

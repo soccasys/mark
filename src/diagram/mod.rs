@@ -1,6 +1,6 @@
 pub mod mermaid;
 
 pub use mermaid::{
-    MermaidCache, MermaidCacheKey, MermaidRenderOptions, RenderedDiagram,
-    render_mermaid_to_bitmap, render_mermaid_to_svg,
+    DiagramDiagnostic, MermaidCache, MermaidCacheKey, MermaidRenderOptions, RenderedDiagram,
+    parse_mermaid_error_line, render_mermaid_to_bitmap, render_mermaid_to_svg, validate_mermaid,
 };

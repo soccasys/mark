@@ -40,6 +40,10 @@ cargo run
 # Open one or more Markdown files in tabs
 cargo run -- path/to/notes.md path/to/paper.md
 
+# Validate LaTeX math, Mermaid diagrams, and local links/anchors/images (CLI / LLM / CI)
+cargo run -- --check path/to/notes.md
+cargo run -- --lint --json --strict path/to/notes.md docs/guide.md
+
 # Export a Markdown + LaTeX file directly to PDF (with optional Table of Contents)
 cargo run -- --export-pdf samples/welcome.md welcome.pdf
 cargo run -- --export-pdf --toc --toc-depth 3 samples/welcome.md welcome_toc.pdf
@@ -97,8 +101,9 @@ mark/
 │   └── screenshot.png     # Editor screenshot used in README.md
 ├── samples/welcome.md     # Built-in Markdown + LaTeX showcase document
 ├── src/
-│   ├── main.rs            # Application bootstrap, font registration, window setup
+│   ├── main.rs            # Application bootstrap, font registration, window setup, CLI (--export-pdf, --check)
 │   ├── lib.rs             # Library root
+│   ├── lint.rs            # Headless Markdown syntax & link/anchor/image validator (--check / --lint)
 │   ├── diagram/           # Pure-Rust Mermaid -> SVG -> HiDPI RGBA renderer & LRU cache
 │   ├── editor/            # Rope buffer, selection, transaction undo/redo, tabs, editing commands
 │   ├── export/            # Pure-Rust Markdown + LaTeX -> Typst -> PDF exporter

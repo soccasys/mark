@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use typst::diag::{FileError, FileResult};
@@ -6,13 +7,20 @@ use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, Source};
 use typst::text::{Font, FontBook};
 use typst::utils::{LazyHash, Scalar};
-use typst::{Library, LibraryExt, World};
+use typst::{Library, LibraryExt, World, WorldExt};
 use typst_layout::PagedDocument;
 use typst_render::RenderOptions;
 
 /// Typst prelude providing the helper functions emitted by `mitex::convert_math`.
 pub const MITEX_TYPST_PRELUDE: &str = r#"
 #let zws = sym.zws
+#let diff = sym.partial
+#let negthinspace = h(-1em / 6)
+#let negmedspace = h(-2em / 9)
+#let negthickspace = h(-5em / 18)
+#let pmod(m) = $#math.quad (#math.op("mod") #m)$
+#let bmod = math.op("mod")
+#let pod(m) = $#math.quad (#m)$
 #let mitexsqrt(..args) = if args.pos().len() == 1 { math.sqrt(args.pos().at(0)) } else { math.root(args.pos().at(0), args.pos().at(1)) }
 #let mitexdisplay(body) = math.display(body)
 #let mitexinline(body) = math.inline(body)
@@ -108,6 +116,25 @@ pub struct RenderedMath {
     pub rgba_premultiplied: Vec<u8>,
 }
 
+/// Structured error diagnostic returned when converting or compiling a LaTeX math expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MathDiagnostic {
+    /// Human-readable error description (e.g. `"unknown variable: frca"`).
+    pub message: String,
+    /// Optional byte range inside the raw LaTeX string where the error was localized.
+    pub latex_span: Option<Range<usize>>,
+    /// Optional offending snippet from the generated Typst expression.
+    pub typst_snippet: Option<String>,
+}
+
+impl fmt::Display for MathDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for MathDiagnostic {}
+
 #[derive(Debug, Clone)]
 pub enum MathError {
     EmptyInput,
@@ -172,31 +199,87 @@ impl MathEngine {
         }
     }
 
-    /// Renders a LaTeX math string into a crisp premultiplied-RGBA bitmap.
-    pub fn render_latex(
+    /// Validates a LaTeX math expression through `mitex` + `typst::compile` without rasterizing
+    /// pixels, returning a structured `MathDiagnostic` with best-effort LaTeX span localization.
+    pub fn validate_latex(&self, latex: &str, display_mode: bool) -> Result<(), MathDiagnostic> {
+        self.compile_latex_document(
+            latex,
+            MathRenderOptions {
+                display_mode,
+                ..Default::default()
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// Renders a LaTeX math string into a crisp premultiplied-RGBA bitmap, returning a
+    /// structured `MathDiagnostic` with best-effort LaTeX error localization on failure.
+    pub fn render_latex_diagnosed(
         &self,
         latex: &str,
         opts: MathRenderOptions,
-    ) -> Result<RenderedMath, MathError> {
-        let typst_math = latex_to_typst(latex)?;
-        self.render_typst_math(&typst_math, opts)
+    ) -> Result<RenderedMath, MathDiagnostic> {
+        let document = self.compile_latex_document(latex, opts)?;
+        let scale = opts.scale_factor.clamp(1.0, 4.0);
+        let page = document.pages().first().ok_or_else(|| MathDiagnostic {
+            message: "Typst produced no output pages".to_string(),
+            latex_span: None,
+            typst_snippet: None,
+        })?;
+        let pixel_per_pt = (4.0_f64 / 3.0_f64) * (scale as f64);
+        let render_opts = RenderOptions {
+            pixel_per_pt: Scalar::new(pixel_per_pt),
+            render_bleed: false,
+        };
+        let pixmap = typst_render::render(page, &render_opts);
+        let width_px = pixmap.width();
+        let height_px = pixmap.height();
+        let logical_width = width_px as f32 / scale;
+        let logical_height = height_px as f32 / scale;
+
+        Ok(RenderedMath {
+            width_px,
+            height_px,
+            logical_width,
+            logical_height,
+            rgba_premultiplied: pixmap.take(),
+        })
     }
 
-    /// Renders already-converted Typst math source into a premultiplied-RGBA bitmap.
-    pub fn render_typst_math(
+    fn compile_latex_document(
+        &self,
+        latex: &str,
+        opts: MathRenderOptions,
+    ) -> Result<PagedDocument, MathDiagnostic> {
+        let trimmed = latex.trim();
+        if trimmed.is_empty() {
+            return Err(MathDiagnostic {
+                message: "Empty math expression".to_string(),
+                latex_span: None,
+                typst_snippet: None,
+            });
+        }
+        let typst_math = mitex::convert_math(trimmed, None).map_err(|msg| {
+            let latex_span = localize_latex_error(latex, &msg, None);
+            MathDiagnostic {
+                message: format!("LaTeX parse error: {msg}"),
+                latex_span,
+                typst_snippet: None,
+            }
+        })?;
+        self.compile_typst_document(&typst_math, Some(latex), opts)
+    }
+
+    fn compile_typst_document(
         &self,
         typst_math: &str,
+        raw_latex: Option<&str>,
         opts: MathRenderOptions,
-    ) -> Result<RenderedMath, MathError> {
-        let scale = opts.scale_factor.clamp(1.0, 4.0);
-        // Typst uses typographic points (1pt = 4/3 CSS px). Using 0.75 keeps visual
-        // x-height well matched with GPUI's px-sized Open Sans body text.
+    ) -> Result<PagedDocument, MathDiagnostic> {
         let font_size_pt = (opts.font_size_px * 0.80).clamp(6.0, 96.0);
         let (r, g, b) = opts.color_rgb;
         let margin = if opts.display_mode { "4pt" } else { "1.5pt" };
 
-        // In Typst, `$ expr $` (with spaces) triggers block/display math, while
-        // `$expr$` (no leading/trailing spaces) triggers inline math.
         let equation = if opts.display_mode {
             format!("$ {} $", typst_math.trim())
         } else {
@@ -219,15 +302,57 @@ impl MathEngine {
         };
 
         let compiled = typst::compile::<PagedDocument>(&world);
-        let document = compiled.output.map_err(|errors| {
-            let msg = errors
-                .into_iter()
-                .map(|e| e.message.to_string())
-                .collect::<Vec<_>>()
-                .join("; ");
-            MathError::TypstCompile(msg)
-        })?;
+        compiled.output.map_err(|errors| {
+            let mut messages = Vec::new();
+            let mut first_snippet: Option<String> = None;
+            let mut first_msg = String::new();
+            for e in errors {
+                let m = e.message.to_string();
+                if first_msg.is_empty() {
+                    first_msg = m.clone();
+                }
+                if first_snippet.is_none()
+                    && let Some(range) = world.range(e.span)
+                    && let Some(slice) = world.source.text().get(range)
+                {
+                    let trimmed_slice = slice.trim();
+                    if !trimmed_slice.is_empty() {
+                        first_snippet = Some(trimmed_slice.to_string());
+                    }
+                }
+                messages.push(m);
+            }
+            let combined = messages.join("; ");
+            let latex_span = raw_latex
+                .and_then(|src| localize_latex_error(src, &first_msg, first_snippet.as_deref()));
+            MathDiagnostic {
+                message: combined,
+                latex_span,
+                typst_snippet: first_snippet,
+            }
+        })
+    }
 
+    /// Renders a LaTeX math string into a crisp premultiplied-RGBA bitmap.
+    pub fn render_latex(
+        &self,
+        latex: &str,
+        opts: MathRenderOptions,
+    ) -> Result<RenderedMath, MathError> {
+        let typst_math = latex_to_typst(latex)?;
+        self.render_typst_math(&typst_math, opts)
+    }
+
+    /// Renders already-converted Typst math source into a premultiplied-RGBA bitmap.
+    pub fn render_typst_math(
+        &self,
+        typst_math: &str,
+        opts: MathRenderOptions,
+    ) -> Result<RenderedMath, MathError> {
+        let document = self
+            .compile_typst_document(typst_math, None, opts)
+            .map_err(|d| MathError::TypstCompile(d.message))?;
+        let scale = opts.scale_factor.clamp(1.0, 4.0);
         let page = document.pages().first().ok_or(MathError::NoPagesProduced)?;
         // 1pt = 4/3 logical px, times HiDPI scale factor.
         let pixel_per_pt = (4.0_f64 / 3.0_f64) * (scale as f64);
@@ -249,6 +374,176 @@ impl MathEngine {
             rgba_premultiplied: pixmap.take(),
         })
     }
+}
+
+/// Best-effort localization of a LaTeX / Typst math error back to a byte range in `latex`.
+/// Returns `None` rather than guessing if no high-confidence match exists.
+pub fn localize_latex_error(
+    latex: &str,
+    error_msg: &str,
+    typst_snippet: Option<&str>,
+) -> Option<Range<usize>> {
+    // 1. Check unbalanced `{` / `}` in LaTeX (skipping escaped `\{` and `\}`).
+    if let Some(span) = find_unbalanced_braces(latex) {
+        return Some(span);
+    }
+
+    // 2. Check unbalanced `\left` / `\right`.
+    if let Some(span) = find_unbalanced_left_right(latex) {
+        return Some(span);
+    }
+
+    // 3. Typst `unknown variable: <ident>` -> search `\ident` macro first, then word `ident`.
+    if let Some(rest) = error_msg.strip_prefix("unknown variable: ") {
+        let ident = rest
+            .trim()
+            .trim_matches(|c| c == '`' || c == '"' || c == '\'');
+        if !ident.is_empty() {
+            let macro_pat = format!("\\{ident}");
+            if let Some(span) = find_latex_command(latex, &macro_pat) {
+                return Some(span);
+            }
+            if let Some(span) = find_word_token(latex, ident) {
+                return Some(span);
+            }
+        }
+    }
+
+    // 3b. MiTeX `unknown command: \foo` or `unknown environment: foo`.
+    if let Some(idx) = error_msg.find("unknown command: ") {
+        let cmd = error_msg[idx + "unknown command: ".len()..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c| c == '`' || c == '"' || c == '\'' || c == ',' || c == ';');
+        if !cmd.is_empty()
+            && let Some(span) = find_latex_command(latex, cmd)
+        {
+            return Some(span);
+        }
+    }
+    if let Some(idx) = error_msg.find("unknown environment: ") {
+        let env = error_msg[idx + "unknown environment: ".len()..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c| c == '`' || c == '"' || c == '\'' || c == ',' || c == ';');
+        if !env.is_empty()
+            && let Some(pos) = latex.find(env)
+        {
+            return Some(pos..(pos + env.len()));
+        }
+    }
+
+    // 4. Typst invalid escape sequence (e.g. `\_` inside `\text{...}`) -> locate `\_` or quoted escape.
+    if error_msg.contains("escape") {
+        if let Some(snippet) = typst_snippet
+            && let Some(pos) = latex.find(snippet)
+        {
+            return Some(pos..(pos + snippet.len()));
+        }
+        if let Some(pos) = latex.find("\\_") {
+            return Some(pos..(pos + 2));
+        }
+    }
+
+    // 5. Try matching the Typst error snippet directly if it appears verbatim in `latex`.
+    if let Some(snippet) = typst_snippet {
+        let cleaned = snippet.trim_matches('"').trim();
+        if cleaned.len() >= 2 {
+            // Try as LaTeX macro `\snippet` first (if identifier-like).
+            if cleaned.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                let macro_pat = format!("\\{cleaned}");
+                if let Some(span) = find_latex_command(latex, &macro_pat) {
+                    return Some(span);
+                }
+            }
+            if let Some(pos) = latex.find(cleaned) {
+                return Some(pos..(pos + cleaned.len()));
+            }
+        } else if cleaned.len() == 1 {
+            // Single-char snippet (e.g. `^` or `_`): only highlight if unique in `latex`.
+            let matches: Vec<usize> = latex.match_indices(cleaned).map(|(i, _)| i).collect();
+            if matches.len() == 1 {
+                return Some(matches[0]..(matches[0] + 1));
+            }
+        }
+    }
+
+    None
+}
+
+fn find_unbalanced_braces(latex: &str) -> Option<Range<usize>> {
+    let bytes = latex.as_bytes();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        match bytes[i] {
+            b'{' => stack.push(i),
+            b'}' if stack.pop().is_none() => return Some(i..(i + 1)),
+            _ => {}
+        }
+        i += 1;
+    }
+    stack.last().map(|&open| open..(open + 1))
+}
+
+fn find_unbalanced_left_right(latex: &str) -> Option<Range<usize>> {
+    let bytes = latex.as_bytes();
+    let mut stack: Vec<Range<usize>> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            match &latex[start..i] {
+                "\\left" => stack.push(start..i),
+                "\\right" if stack.pop().is_none() => return Some(start..i),
+                _ => {}
+            }
+        } else {
+            i += 1;
+        }
+    }
+    stack.last().cloned()
+}
+
+fn find_latex_command(latex: &str, cmd: &str) -> Option<Range<usize>> {
+    let bytes = latex.as_bytes();
+    let mut search = 0;
+    while let Some(rel) = latex[search..].find(cmd) {
+        let pos = search + rel;
+        let end = pos + cmd.len();
+        let next_is_alpha = bytes.get(end).is_some_and(u8::is_ascii_alphabetic);
+        if !next_is_alpha {
+            return Some(pos..end);
+        }
+        search = end;
+    }
+    None
+}
+
+fn find_word_token(latex: &str, ident: &str) -> Option<Range<usize>> {
+    let bytes = latex.as_bytes();
+    let mut search = 0;
+    while let Some(rel) = latex[search..].find(ident) {
+        let pos = search + rel;
+        let end = pos + ident.len();
+        let prev_is_word = pos > 0 && bytes[pos - 1].is_ascii_alphanumeric();
+        let next_is_word = bytes.get(end).is_some_and(u8::is_ascii_alphanumeric);
+        if !prev_is_word && !next_is_word {
+            return Some(pos..end);
+        }
+        search = end;
+    }
+    None
 }
 
 impl Default for MathEngine {

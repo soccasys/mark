@@ -53,7 +53,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 - **FR-18:** Inline LaTeX math (`$...$`): rendered inline at baseline inside prose when unfocused; reveals editable `$...$` source when the cursor enters it.
 - **FR-19:** Display LaTeX math (`$$...$$`): rendered centered when unfocused; clicking or moving the cursor into it opens a MarkText-style split card showing the editable LaTeX source above a live-updated rendered preview.
 - **FR-20:** Support for standard LaTeX math constructs via `mitex` + `typst`: fractions, roots (`\sqrt`, `\sqrt[n]`), integrals, summations, limits, Greek symbols, matrices (`pmatrix`, `bmatrix`, `vmatrix`, etc.), piecewise `cases`, `\text{...}`, `\mathbf`, `\mathbb`, `\mathcal`, `\mathfrak`, `\binom`, and aligned equations.
-- **FR-21:** Graceful, non-crashing inline error feedback when a user is mid-typing invalid LaTeX.
+- **FR-21:** Clear, non-crashing error feedback for invalid LaTeX math and Mermaid diagrams: unfocused broken `$$...$$` and ```` ```mermaid ```` blocks render a red-tinted card with the raw source on top (highlighting the localized offending token or line when available) and the error message below—matching the focused split card—while broken inline `$...$` shows a red wavy underline and reports the error in the status bar when focused, and headless CLI syntax/link validation (`mark --check` / `--lint [--strict] [--json] <files...>`) reports math/Mermaid errors and broken local link/anchor/image warnings for CI and LLM-assisted editing.
 
 ### 3.5 Workspace, Search & Visual Polish
 - **FR-22:** Native Open / Save / Save As dialogs (starting in the active document's directory, or launch working directory when untitled) and CLI file argument support (`mark path/to/file.md`).

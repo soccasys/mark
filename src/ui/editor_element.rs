@@ -13,13 +13,17 @@ use gpui::{
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
 
-use crate::diagram::{MermaidCache, MermaidCacheKey, MermaidRenderOptions, RenderedDiagram};
+use crate::diagram::{
+    DiagramDiagnostic, MermaidCache, MermaidCacheKey, MermaidRenderOptions, RenderedDiagram,
+};
 use crate::markdown::{
     InlineStyle, ProjectedLine, ProseSourceLine, SyntaxHighlighter, TableAlignment, TableRow,
     VisualBlockKind, blockquote_prefix_len, compute_column_widths, locate_in_table,
     parse_table_grid, project_line, project_prose_block, project_table_cell,
 };
-use crate::math::{MathCache, MathCacheKey, MathEngine, MathRenderOptions, RenderedMath};
+use crate::math::{
+    MathCache, MathCacheKey, MathDiagnostic, MathEngine, MathRenderOptions, RenderedMath,
+};
 
 use super::fonts::{MONO_FONT, PROSE_FONT};
 use super::theme::Theme;
@@ -1852,6 +1856,20 @@ impl Element for MarkdownEditorElement {
 
                         let max_diagram_w = (content_width - 28.0).max(120.0);
                         let max_diagram_h = 460.0_f32;
+                        let err_msg_wrapped = rendered_res.as_ref().err().map(|diag| {
+                            let msg = format!("Mermaid error: {}", diag.message);
+                            let run = vec![make_text_run(
+                                msg.len(),
+                                PROSE_FONT,
+                                FontWeight::SEMIBOLD,
+                                FontStyle::Normal,
+                                theme.math_error,
+                                None,
+                                None,
+                                None,
+                            )];
+                            shape_single_line(window, &msg, 12.0, &run, max_diagram_w)
+                        });
                         let preview_h = match &rendered_res {
                             Ok(img) => {
                                 let scale = (max_diagram_w / img.logical_width.max(1.0))
@@ -1859,7 +1877,13 @@ impl Element for MarkdownEditorElement {
                                     .min(1.0);
                                 (img.logical_height * scale).max(40.0) + 28.0
                             }
-                            Err(_) => 38.0,
+                            Err(_) => {
+                                let eh: f32 = err_msg_wrapped
+                                    .as_ref()
+                                    .map(|w| f32::from(w.size(px(17.0)).height))
+                                    .unwrap_or(18.0);
+                                eh + 20.0
+                            }
                         };
 
                         if block_focused {
@@ -1867,6 +1891,7 @@ impl Element for MarkdownEditorElement {
                             let card_start_y = cursor_y;
                             let pad_x = 14.0;
                             let inner_w = (content_width - pad_x * 2.0).max(120.0);
+                            let err_line_1based = rendered_res.as_ref().err().and_then(|d| d.line);
                             cursor_y += 10.0;
 
                             let mut src_lines = Vec::new();
@@ -1874,6 +1899,9 @@ impl Element for MarkdownEditorElement {
                                 let line_range = buffer.line_content_range(li);
                                 let line_text = buffer.slice(line_range.clone());
                                 let is_fence = li < content_lines.start || li >= content_lines.end;
+                                let is_err_line = !is_fence
+                                    && err_line_1based
+                                        .is_some_and(|el| li == content_lines.start + el - 1);
                                 let proj = project_line(
                                     &line_text,
                                     line_range.start,
@@ -1886,8 +1914,15 @@ impl Element for MarkdownEditorElement {
                                 );
                                 let color = if is_fence {
                                     theme.syntax_marker
+                                } else if is_err_line {
+                                    theme.math_error
                                 } else {
                                     theme.code_text
+                                };
+                                let bg = if is_err_line {
+                                    Some(theme.math_error.opacity(0.14))
+                                } else {
+                                    None
                                 };
                                 let runs = vec![make_text_run(
                                     proj.display_text.len().max(1),
@@ -1895,7 +1930,7 @@ impl Element for MarkdownEditorElement {
                                     FontWeight::NORMAL,
                                     FontStyle::Normal,
                                     color,
-                                    None,
+                                    bg,
                                     None,
                                     None,
                                 )];
@@ -1996,6 +2031,38 @@ impl Element for MarkdownEditorElement {
                                 });
                                 snapshot.lines.push(laid_out);
                             }
+                        } else if let Err(diag) = &rendered_res {
+                            // Unfocused Mermaid error: styled card showing error + raw source (with offending line highlighted).
+                            let sy = viewport_top + cursor_y - scroll_y;
+                            let card_h = paint_mermaid_error_card(
+                                window,
+                                source,
+                                diag,
+                                content_left,
+                                sy,
+                                content_width,
+                                code_size,
+                                code_line_height,
+                                viewport_top,
+                                viewport_bottom,
+                                &theme,
+                                &mut background_items,
+                                &mut text_items,
+                            );
+                            let card_bounds = Bounds::new(
+                                point(px(content_left), px(sy)),
+                                size(px(content_width), px(card_h)),
+                            );
+                            let target_byte = if !content_lines.is_empty() {
+                                buffer.line_content_range(content_lines.start).start
+                            } else {
+                                block.byte_range.start
+                            };
+                            snapshot.hit_regions.push(HitRegion::FocusRange {
+                                bounds: card_bounds,
+                                target_byte,
+                            });
+                            cursor_y += card_h;
                         } else {
                             // Unfocused: crisp centered Mermaid diagram inside a subtle bordered card.
                             let sy = viewport_top + cursor_y - scroll_y;
@@ -2054,9 +2121,29 @@ impl Element for MarkdownEditorElement {
                             math_opts,
                         );
 
+                        let err_msg_wrapped = rendered_res.as_ref().err().map(|diag| {
+                            let msg = format!("Math error: {}", diag.message);
+                            let run = vec![make_text_run(
+                                msg.len(),
+                                PROSE_FONT,
+                                FontWeight::SEMIBOLD,
+                                FontStyle::Normal,
+                                theme.math_error,
+                                None,
+                                None,
+                                None,
+                            )];
+                            shape_single_line(window, &msg, 12.0, &run, (content_width - 28.0).max(120.0))
+                        });
                         let preview_h = match &rendered_res {
                             Ok(img) => img.logical_height.max(24.0) + 20.0,
-                            Err(_) => 34.0,
+                            Err(_) => {
+                                let eh: f32 = err_msg_wrapped
+                                    .as_ref()
+                                    .map(|w| f32::from(w.size(px(17.0)).height))
+                                    .unwrap_or(18.0);
+                                eh + 18.0
+                            }
                         };
 
                         if block_focused {
@@ -2064,6 +2151,11 @@ impl Element for MarkdownEditorElement {
                             let card_start_y = cursor_y;
                             let pad_x = 14.0;
                             let inner_w = (content_width - pad_x * 2.0).max(120.0);
+                            let err_token: Option<&str> = rendered_res
+                                .as_ref()
+                                .err()
+                                .and_then(|d| d.latex_span.as_ref())
+                                .and_then(|r| latex.get(r.clone()));
                             cursor_y += 10.0;
 
                             let mut src_lines = Vec::new();
@@ -2086,16 +2178,21 @@ impl Element for MarkdownEditorElement {
                                 } else {
                                     theme.code_text
                                 };
-                                let runs = vec![make_text_run(
-                                    proj.display_text.len().max(1),
-                                    MONO_FONT,
-                                    FontWeight::NORMAL,
-                                    FontStyle::Normal,
+                                let line_highlight = if !is_delim {
+                                    err_token.and_then(|tok| {
+                                        proj.display_text
+                                            .find(tok)
+                                            .map(|pos| pos..(pos + tok.len()))
+                                    })
+                                } else {
+                                    None
+                                };
+                                let runs = build_mono_highlight_runs(
+                                    &proj.display_text,
                                     color,
-                                    None,
-                                    None,
-                                    None,
-                                )];
+                                    line_highlight,
+                                    &theme,
+                                );
                                 let shaped_text = if proj.display_text.is_empty() {
                                     " ".to_string()
                                 } else {
@@ -2193,6 +2290,39 @@ impl Element for MarkdownEditorElement {
                                 });
                                 snapshot.lines.push(laid_out);
                             }
+                        } else if let Err(diag) = &rendered_res {
+                            // Unfocused Display Math error: clean red-tinted card with error header
+                            // and raw LaTeX formula (highlighting the offending span when localized).
+                            let sy = viewport_top + cursor_y - scroll_y;
+                            let card_h = paint_math_error_card(
+                                window,
+                                latex,
+                                diag,
+                                content_left,
+                                sy,
+                                content_width,
+                                code_size,
+                                code_line_height,
+                                viewport_top,
+                                viewport_bottom,
+                                &theme,
+                                &mut background_items,
+                                &mut text_items,
+                            );
+                            let card_bounds = Bounds::new(
+                                point(px(content_left), px(sy)),
+                                size(px(content_width), px(card_h)),
+                            );
+                            let target_byte = if block.line_range.len() >= 2 {
+                                buffer.line_content_range(block.line_range.start + 1).start
+                            } else {
+                                block.byte_range.start
+                            };
+                            snapshot.hit_regions.push(HitRegion::FocusRange {
+                                bounds: card_bounds,
+                                target_byte,
+                            });
+                            cursor_y += card_h;
                         } else {
                             // Unfocused: centered publication-grade Typst equation!
                             let sy = viewport_top + cursor_y - scroll_y;
@@ -3066,7 +3196,7 @@ fn build_runs_for_projection(
             continue;
         }
         let s: InlineStyle = r.style;
-        let family = if s.code || s.syntax_marker || s.math_source {
+        let family = if s.code || s.syntax_marker || s.math_source || s.math_error {
             MONO_FONT
         } else {
             default_family
@@ -3081,7 +3211,9 @@ fn build_runs_for_projection(
         } else {
             FontStyle::Normal
         };
-        let color = if s.syntax_marker {
+        let color = if s.math_error {
+            theme.math_error
+        } else if s.syntax_marker {
             theme.syntax_marker
         } else if s.link || s.footnote_ref || s.math_source {
             theme.accent
@@ -3090,14 +3222,22 @@ fn build_runs_for_projection(
         } else {
             default_color
         };
-        let bg = if s.code {
+        let bg = if s.math_error {
+            Some(theme.math_error.opacity(0.08))
+        } else if s.code {
             Some(theme.inline_code_bg)
         } else if s.math_source {
             Some(theme.surface)
         } else {
             None
         };
-        let underline = if s.link {
+        let underline = if s.math_error {
+            Some(UnderlineStyle {
+                color: Some(theme.math_error),
+                thickness: px(1.5),
+                wavy: true,
+            })
+        } else if s.link {
             Some(UnderlineStyle {
                 color: Some(theme.accent.opacity(0.6)),
                 thickness: px(1.0),
@@ -3789,14 +3929,16 @@ fn get_or_render_gpui_mermaid_result(
     ui_cache: &mut HashMap<MermaidCacheKey, GpuiMathImage>,
     source: &str,
     opts: MermaidRenderOptions,
-) -> Result<GpuiMathImage, String> {
+) -> Result<GpuiMathImage, DiagramDiagnostic> {
     let key = MermaidCacheKey::new(source, opts);
     if let Some(cached) = ui_cache.get(&key) {
         return Ok(cached.clone());
     }
     let rendered = diagram_cache.get_or_render(source, opts)?;
-    let gpui_img = rendered_diagram_to_gpui(&rendered)
-        .ok_or_else(|| "Failed to convert Mermaid diagram bitmap".to_string())?;
+    let gpui_img = rendered_diagram_to_gpui(&rendered).ok_or_else(|| DiagramDiagnostic {
+        message: "Failed to convert Mermaid diagram bitmap".to_string(),
+        line: None,
+    })?;
     if ui_cache.len() > 256 {
         ui_cache.clear();
     }
@@ -3807,7 +3949,7 @@ fn get_or_render_gpui_mermaid_result(
 #[allow(clippy::too_many_arguments)]
 fn paint_diagram_preview(
     window: &Window,
-    rendered: &Result<GpuiMathImage, String>,
+    rendered: &Result<GpuiMathImage, DiagramDiagnostic>,
     left: f32,
     top: f32,
     width: f32,
@@ -3832,28 +3974,360 @@ fn paint_diagram_preview(
                 corner_radius: 4.0,
             });
         }
-        Err(err) => {
-            let msg = format!("Mermaid error: {err}");
+        Err(diag) => {
+            let msg = format!("Mermaid error: {}", diag.message);
             let run = vec![make_text_run(
                 msg.len(),
-                MONO_FONT,
-                FontWeight::NORMAL,
+                PROSE_FONT,
+                FontWeight::SEMIBOLD,
                 FontStyle::Normal,
                 theme.math_error,
                 None,
                 None,
                 None,
             )];
-            let line = shape_single_line(window, &msg, 12.5, &run, width - 16.0);
+            let line = shape_single_line(window, &msg, 12.0, &run, (width - 16.0).max(80.0));
             text_items.push(PaintItem::Line {
                 origin: point(px(left + 8.0), px(top + 10.0)),
-                line_height: px(18.0),
+                line_height: px(17.0),
                 align: TextAlign::Left,
                 bounds: None,
                 wrapped: line,
             });
         }
     }
+}
+
+fn build_mono_highlight_runs(
+    text: &str,
+    base_color: Hsla,
+    highlight: Option<Range<usize>>,
+    theme: &Theme,
+) -> Vec<TextRun> {
+    if text.is_empty() {
+        return vec![make_text_run(
+            1,
+            MONO_FONT,
+            FontWeight::NORMAL,
+            FontStyle::Normal,
+            base_color,
+            None,
+            None,
+            None,
+        )];
+    }
+    let Some(range) = highlight
+        .filter(|r| !r.is_empty() && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end))
+    else {
+        return vec![make_text_run(
+            text.len(),
+            MONO_FONT,
+            FontWeight::NORMAL,
+            FontStyle::Normal,
+            base_color,
+            None,
+            None,
+            None,
+        )];
+    };
+
+    let mut runs = Vec::with_capacity(3);
+    if range.start > 0 {
+        runs.push(make_text_run(
+            range.start,
+            MONO_FONT,
+            FontWeight::NORMAL,
+            FontStyle::Normal,
+            base_color,
+            None,
+            None,
+            None,
+        ));
+    }
+    runs.push(make_text_run(
+        range.len(),
+        MONO_FONT,
+        FontWeight::SEMIBOLD,
+        FontStyle::Normal,
+        theme.math_error,
+        Some(theme.math_error.opacity(0.18)),
+        Some(UnderlineStyle {
+            color: Some(theme.math_error),
+            thickness: px(1.5),
+            wavy: true,
+        }),
+        None,
+    ));
+    if range.end < text.len() {
+        runs.push(make_text_run(
+            text.len() - range.end,
+            MONO_FONT,
+            FontWeight::NORMAL,
+            FontStyle::Normal,
+            base_color,
+            None,
+            None,
+            None,
+        ));
+    }
+    runs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_math_error_card(
+    window: &Window,
+    latex: &str,
+    diag: &MathDiagnostic,
+    left: f32,
+    top: f32,
+    width: f32,
+    code_size: f32,
+    code_line_height: f32,
+    viewport_top: f32,
+    viewport_bottom: f32,
+    theme: &Theme,
+    background_items: &mut Vec<PaintItem>,
+    text_items: &mut Vec<PaintItem>,
+) -> f32 {
+    let pad_x = 14.0;
+    let pad_y = 10.0;
+    let inner_w = (width - pad_x * 2.0).max(120.0);
+
+    let err_msg = format!("Math error: {}", diag.message);
+    let err_run = vec![make_text_run(
+        err_msg.len(),
+        PROSE_FONT,
+        FontWeight::SEMIBOLD,
+        FontStyle::Normal,
+        theme.math_error,
+        None,
+        None,
+        None,
+    )];
+    let err_line = shape_single_line(window, &err_msg, 12.0, &err_run, inner_w);
+    let err_h: f32 = err_line.size(px(17.0)).height.into();
+
+    // Shape raw LaTeX lines, highlighting the localized error span if present.
+    let mut shaped_src_lines = Vec::new();
+    let mut src_total_h = 0.0_f32;
+    let mut byte_cursor = 0usize;
+    let raw_lines: Vec<&str> = if latex.is_empty() {
+        vec!["(empty equation)"]
+    } else {
+        latex.split('\n').collect()
+    };
+
+    for (idx, line_str) in raw_lines.iter().enumerate() {
+        let line_start = byte_cursor;
+        let line_end = line_start + line_str.len();
+        let local_hl = diag.latex_span.as_ref().and_then(|span| {
+            let s = span.start.max(line_start);
+            let e = span.end.min(line_end);
+            if e > s {
+                Some((s - line_start)..(e - line_start))
+            } else {
+                None
+            }
+        });
+        let display_str = if line_str.is_empty() { " " } else { *line_str };
+        let runs = build_mono_highlight_runs(
+            display_str,
+            if latex.is_empty() {
+                theme.muted
+            } else {
+                theme.code_text
+            },
+            if line_str.is_empty() { None } else { local_hl },
+            theme,
+        );
+        let wrapped = shape_single_line(window, display_str, code_size, &runs, inner_w);
+        let h: f32 = wrapped.size(px(code_line_height)).height.into();
+        shaped_src_lines.push((wrapped, h));
+        src_total_h += h;
+        byte_cursor = line_end + usize::from(idx + 1 < raw_lines.len());
+    }
+
+    let divider_gap = 7.0;
+    let card_h = pad_y + src_total_h + divider_gap + 1.0 + divider_gap + err_h + pad_y;
+
+    if top + card_h >= viewport_top - 60.0 && top <= viewport_bottom + 60.0 {
+        background_items.push(PaintItem::Quad(quad(
+            Bounds::new(point(px(left), px(top)), size(px(width), px(card_h))),
+            Corners::all(px(8.0)),
+            theme.math_error.opacity(0.05),
+            Edges::all(px(1.0)),
+            theme.math_error.opacity(0.35),
+            BorderStyle::Solid,
+        )));
+
+        let mut sy = top + pad_y;
+        for (wrapped, h) in shaped_src_lines {
+            text_items.push(PaintItem::Line {
+                origin: point(px(left + pad_x), px(sy)),
+                line_height: px(code_line_height),
+                align: TextAlign::Left,
+                bounds: None,
+                wrapped,
+            });
+            sy += h;
+        }
+
+        let div_y = top + pad_y + src_total_h + divider_gap;
+        background_items.push(PaintItem::Quad(fill(
+            Bounds::new(point(px(left + 1.0), px(div_y)), size(px(width - 2.0), px(1.0))),
+            theme.math_error.opacity(0.22),
+        )));
+
+        text_items.push(PaintItem::Line {
+            origin: point(px(left + pad_x), px(div_y + 1.0 + divider_gap)),
+            line_height: px(17.0),
+            align: TextAlign::Left,
+            bounds: None,
+            wrapped: err_line,
+        });
+    }
+
+    card_h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_mermaid_error_card(
+    window: &Window,
+    source: &str,
+    diag: &DiagramDiagnostic,
+    left: f32,
+    top: f32,
+    width: f32,
+    code_size: f32,
+    code_line_height: f32,
+    viewport_top: f32,
+    viewport_bottom: f32,
+    theme: &Theme,
+    background_items: &mut Vec<PaintItem>,
+    text_items: &mut Vec<PaintItem>,
+) -> f32 {
+    let pad_x = 14.0;
+    let pad_y = 10.0;
+    let inner_w = (width - pad_x * 2.0).max(120.0);
+
+    let err_msg = format!("Mermaid error: {}", diag.message);
+    let err_run = vec![make_text_run(
+        err_msg.len(),
+        PROSE_FONT,
+        FontWeight::SEMIBOLD,
+        FontStyle::Normal,
+        theme.math_error,
+        None,
+        None,
+        None,
+    )];
+    let err_line = shape_single_line(window, &err_msg, 12.0, &err_run, inner_w);
+    let err_h: f32 = err_line.size(px(17.0)).height.into();
+
+    let max_lines = 14usize;
+    let all_lines: Vec<&str> = if source.trim().is_empty() {
+        vec!["(empty Mermaid diagram)"]
+    } else {
+        source.lines().collect()
+    };
+    let truncated = all_lines.len() > max_lines;
+    let shown_lines = &all_lines[..all_lines.len().min(max_lines)];
+
+    let mut shaped_src_lines = Vec::new();
+    let mut src_total_h = 0.0_f32;
+    for (idx, line_str) in shown_lines.iter().enumerate() {
+        let is_err_line = diag.line == Some(idx + 1);
+        let display_str = if line_str.is_empty() { " " } else { *line_str };
+        let color = if source.trim().is_empty() {
+            theme.muted
+        } else if is_err_line {
+            theme.math_error
+        } else {
+            theme.code_text
+        };
+        let bg = if is_err_line {
+            Some(theme.math_error.opacity(0.14))
+        } else {
+            None
+        };
+        let run = vec![make_text_run(
+            display_str.len(),
+            MONO_FONT,
+            if is_err_line {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            },
+            FontStyle::Normal,
+            color,
+            bg,
+            None,
+            None,
+        )];
+        let wrapped = shape_single_line(window, display_str, code_size, &run, inner_w);
+        let h: f32 = wrapped.size(px(code_line_height)).height.into();
+        shaped_src_lines.push((wrapped, h));
+        src_total_h += h;
+    }
+    if truncated {
+        let more = format!("… ({} more lines)", all_lines.len() - max_lines);
+        let run = vec![make_text_run(
+            more.len(),
+            PROSE_FONT,
+            FontWeight::NORMAL,
+            FontStyle::Italic,
+            theme.muted,
+            None,
+            None,
+            None,
+        )];
+        let wrapped = shape_single_line(window, &more, 11.5, &run, inner_w);
+        let h: f32 = wrapped.size(px(code_line_height)).height.into();
+        shaped_src_lines.push((wrapped, h));
+        src_total_h += h;
+    }
+
+    let divider_gap = 7.0;
+    let card_h = pad_y + src_total_h + divider_gap + 1.0 + divider_gap + err_h + pad_y;
+
+    if top + card_h >= viewport_top - 60.0 && top <= viewport_bottom + 60.0 {
+        background_items.push(PaintItem::Quad(quad(
+            Bounds::new(point(px(left), px(top)), size(px(width), px(card_h))),
+            Corners::all(px(8.0)),
+            theme.math_error.opacity(0.05),
+            Edges::all(px(1.0)),
+            theme.math_error.opacity(0.35),
+            BorderStyle::Solid,
+        )));
+
+        let mut sy = top + pad_y;
+        for (wrapped, h) in shaped_src_lines {
+            text_items.push(PaintItem::Line {
+                origin: point(px(left + pad_x), px(sy)),
+                line_height: px(code_line_height),
+                align: TextAlign::Left,
+                bounds: None,
+                wrapped,
+            });
+            sy += h;
+        }
+
+        let div_y = top + pad_y + src_total_h + divider_gap;
+        background_items.push(PaintItem::Quad(fill(
+            Bounds::new(point(px(left + 1.0), px(div_y)), size(px(width - 2.0), px(1.0))),
+            theme.math_error.opacity(0.22),
+        )));
+
+        text_items.push(PaintItem::Line {
+            origin: point(px(left + pad_x), px(div_y + 1.0 + divider_gap)),
+            line_height: px(17.0),
+            align: TextAlign::Left,
+            bounds: None,
+            wrapped: err_line,
+        });
+    }
+
+    card_h
 }
 
 fn get_or_render_gpui_math(
@@ -3870,14 +4344,17 @@ fn get_or_render_gpui_math_result(
     ui_cache: &mut HashMap<MathCacheKey, GpuiMathImage>,
     latex: &str,
     opts: MathRenderOptions,
-) -> Result<GpuiMathImage, String> {
+) -> Result<GpuiMathImage, MathDiagnostic> {
     let key = MathCacheKey::new(latex, opts);
     if let Some(cached) = ui_cache.get(&key) {
         return Ok(cached.clone());
     }
     let rendered = math_cache.get_or_render(MathEngine::global(), latex, opts)?;
-    let gpui_img = rendered_math_to_gpui(&rendered)
-        .ok_or_else(|| "Failed to convert math bitmap".to_string())?;
+    let gpui_img = rendered_math_to_gpui(&rendered).ok_or_else(|| MathDiagnostic {
+        message: "Failed to convert math bitmap".to_string(),
+        latex_span: None,
+        typst_snippet: None,
+    })?;
     if ui_cache.len() > 4096 {
         ui_cache.clear();
     }
@@ -3947,7 +4424,7 @@ fn estimate_block_height(
 #[allow(clippy::too_many_arguments)]
 fn paint_math_preview(
     window: &Window,
-    rendered: &Result<GpuiMathImage, String>,
+    rendered: &Result<GpuiMathImage, MathDiagnostic>,
     left: f32,
     top: f32,
     width: f32,
@@ -3969,22 +4446,22 @@ fn paint_math_preview(
                 corner_radius: 0.0,
             });
         }
-        Err(err) => {
-            let msg = format!("Math error: {err}");
+        Err(diag) => {
+            let msg = format!("Math error: {}", diag.message);
             let run = vec![make_text_run(
                 msg.len(),
-                MONO_FONT,
-                FontWeight::NORMAL,
+                PROSE_FONT,
+                FontWeight::SEMIBOLD,
                 FontStyle::Normal,
                 theme.math_error,
                 None,
                 None,
                 None,
             )];
-            let line = shape_single_line(window, &msg, 12.5, &run, width - 20.0);
+            let line = shape_single_line(window, &msg, 12.0, &run, (width - 28.0).max(120.0));
             text_items.push(PaintItem::Line {
-                origin: point(px(left + 12.0), px(top + 8.0)),
-                line_height: px(18.0),
+                origin: point(px(left + 14.0), px(top + 8.0)),
+                line_height: px(17.0),
                 align: TextAlign::Left,
                 bounds: None,
                 wrapped: line,

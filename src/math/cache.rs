@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::engine::{MathEngine, MathRenderOptions, RenderedMath};
+use super::engine::{MathDiagnostic, MathEngine, MathRenderOptions, RenderedMath};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MathCacheKey {
@@ -26,7 +26,7 @@ impl MathCacheKey {
     }
 }
 
-pub type CachedMathResult = Result<Arc<RenderedMath>, String>;
+pub type CachedMathResult = Result<Arc<RenderedMath>, MathDiagnostic>;
 
 struct CacheEntry {
     value: CachedMathResult,
@@ -95,10 +95,7 @@ impl MathCache {
         }
 
         self.misses += 1;
-        let rendered = engine
-            .render_latex(latex, opts)
-            .map(Arc::new)
-            .map_err(|e| e.to_string());
+        let rendered = engine.render_latex_diagnosed(latex, opts).map(Arc::new);
 
         if self.entries.len() >= self.capacity
             && let Some(lru_key) = self

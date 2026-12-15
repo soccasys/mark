@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use mark::export::{PdfExportOptions, export_markdown_to_pdf_file};
+use mark::lint::lint_markdown_files;
 use mark::ui::workspace::Quit;
 use mark::ui::{MarkWorkspace, bind_keys, load_bundled_fonts};
 
@@ -17,6 +18,52 @@ const WELCOME_MARKDOWN: &str = include_str!("../samples/welcome.md");
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+
+    // Headless CLI syntax & link check mode: `mark --check|--lint [--strict] [--json] <file.md>...`
+    if matches!(
+        args.get(1).map(|s| s.as_str()),
+        Some("--check" | "--lint")
+    ) {
+        let mut strict = false;
+        let mut json_output = false;
+        let mut files: Vec<PathBuf> = Vec::new();
+
+        for arg in args.iter().skip(2) {
+            match arg.as_str() {
+                "--strict" => strict = true,
+                "--json" => json_output = true,
+                other if other.starts_with('-') => {
+                    eprintln!("Unknown option: {other}");
+                    eprintln!("Usage: mark --check [--strict] [--json] <file1.md> [file2.md ...]");
+                    std::process::exit(2);
+                }
+                path => files.push(PathBuf::from(path)),
+            }
+        }
+
+        if files.is_empty() {
+            eprintln!("Usage: mark --check [--strict] [--json] <file1.md> [file2.md ...]");
+            std::process::exit(2);
+        }
+
+        match lint_markdown_files(&files) {
+            Ok(report) => {
+                if json_output {
+                    print!("{}", report.format_json());
+                } else {
+                    print!("{}", report.format_human());
+                }
+                if report.has_failures(strict) {
+                    std::process::exit(1);
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("Check failed: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
 
     // Headless CLI mode: `mark --export-pdf [--toc] [--toc-depth N] [--toc-pagebreak] <input.md> [output.pdf]`
     if args.get(1).map(|s| s.as_str()) == Some("--export-pdf") {

@@ -12,6 +12,8 @@ pub struct InlineStyle {
     pub code: bool,
     pub link: bool,
     pub math_source: bool,
+    /// True for an unfocused inline `$...$` expression that failed LaTeX/Typst rendering.
+    pub math_error: bool,
     pub footnote_ref: bool,
     /// True for revealed Markdown syntax punctuation (`**`, `# `, `> `, `` ` ``, `$`).
     pub syntax_marker: bool,
@@ -461,16 +463,9 @@ where
                         latex.clone(),
                     ));
                 } else {
-                    for s in &mut styles[content_start..content_end] {
-                        s.math_source = true;
+                    for s in &mut styles[local_start..local_end] {
+                        s.math_error = true;
                     }
-                    mark_delims(
-                        &mut visible,
-                        &mut styles,
-                        local_start..content_start,
-                        content_end..local_end,
-                        false,
-                    );
                 }
             }
         }
@@ -776,16 +771,9 @@ where
                         latex.clone(),
                     ));
                 } else {
-                    for s in &mut styles[content_start..content_end] {
-                        s.math_source = true;
+                    for s in &mut styles[local_start..local_end] {
+                        s.math_error = true;
                     }
-                    mark_delims(
-                        &mut visible,
-                        &mut styles,
-                        local_start..content_start,
-                        content_end..local_end,
-                        false,
-                    );
                 }
             }
         }

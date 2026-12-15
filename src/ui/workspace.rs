@@ -17,13 +17,13 @@ use crate::editor::{
 };
 use crate::export::{PdfExportOptions, export_markdown_to_pdf_file};
 use crate::markdown::{
-    ResolvedLink, TableAlignment, TableEdit, TableGrid, TableLocation, TableNavOutcome,
+    InlineKind, ResolvedLink, TableAlignment, TableEdit, TableGrid, TableLocation, TableNavOutcome,
     cell_selection, delete_column_grid, delete_row_grid, delete_table_grid, enter_next_row,
     find_table_block_at, format_table_grid, hover_preview_label, insert_column_right_grid,
     insert_row_below_grid, locate_in_table, match_br_tag, resolve_link, sanitize_table_cell_input,
     set_column_alignment_grid, tab_next_cell, tab_prev_cell, trailing_br_tag_len,
 };
-use crate::math::{MathCache, MathCacheKey};
+use crate::math::{MathCache, MathCacheKey, MathEngine, MathRenderOptions};
 
 use super::editor_element::{
     GpuiMathImage, LayoutSnapshot, MarkdownEditorElement, TableAction,
@@ -2490,11 +2490,42 @@ impl Render for MarkWorkspace {
         let find_match_count = active_tab.editor.find_matches.len();
         let find_active_match = active_tab.editor.active_match;
 
+        let focused_inline_math_err = {
+            let sel = active_tab.editor.selection.range();
+            let probe_end = (sel.end + 1).min(active_tab.editor.buffer.len_bytes());
+            let focused_latex = active_tab
+                .parsed
+                .inlines_in(sel.start..probe_end)
+                .into_iter()
+                .find_map(|span| match &span.kind {
+                    InlineKind::InlineMath { latex }
+                        if sel.start <= span.range.end && sel.end >= span.range.start =>
+                    {
+                        Some(latex.clone())
+                    }
+                    _ => None,
+                });
+            focused_latex.and_then(|latex| {
+                let opts = MathRenderOptions {
+                    font_size_px: self.base_font_size,
+                    color_rgb: theme.text_rgb,
+                    scale_factor: window.scale_factor(),
+                    display_mode: false,
+                };
+                self.math_cache
+                    .get_or_render(MathEngine::global(), &latex, opts)
+                    .err()
+                    .map(|diag| format!("Inline math error: {}", diag.message))
+            })
+        };
+
         let (status_display, is_link_preview) =
             if let Some((_, preview)) = self.hovered_link.as_ref() {
                 (preview.clone(), true)
             } else if let Some(msg) = self.status_message.as_ref() {
                 (msg.clone(), false)
+            } else if let Some(err) = focused_inline_math_err {
+                (StatusMessage::error(err), false)
             } else {
                 (
                     StatusMessage::info("Ctrl+T New Tab · Ctrl+W Close · Ctrl+Shift+E PDF"),

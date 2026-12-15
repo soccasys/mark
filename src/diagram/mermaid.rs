@@ -22,6 +22,63 @@ impl Default for MermaidRenderOptions {
     }
 }
 
+/// Structured diagnostic returned when parsing or rendering a Mermaid diagram fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagramDiagnostic {
+    pub message: String,
+    /// Optional 1-based line number within the Mermaid source block if reported by the parser.
+    pub line: Option<usize>,
+}
+
+impl std::fmt::Display for DiagramDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for DiagramDiagnostic {}
+
+/// Extracts a 1-based line number from common Mermaid error strings (e.g. `"line 3: ..."`).
+pub fn parse_mermaid_error_line(message: &str) -> Option<usize> {
+    let lower = message.to_ascii_lowercase();
+    let mut search = 0;
+    while let Some(rel) = lower[search..].find("line ") {
+        let num_start = search + rel + 5;
+        let digits: String = lower[num_start..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(n) = digits.parse::<usize>()
+            && n >= 1
+        {
+            return Some(n);
+        }
+        search = num_start;
+    }
+    None
+}
+
+/// Validates Mermaid diagram source through `mermaid-rs-renderer` + `usvg` without rasterizing pixels.
+pub fn validate_mermaid(source: &str) -> Result<(), DiagramDiagnostic> {
+    let svg = render_mermaid_to_svg(source, false).map_err(|msg| DiagramDiagnostic {
+        line: parse_mermaid_error_line(&msg),
+        message: msg,
+    })?;
+    let usvg_opts = UsvgOptions {
+        font_family: "Open Sans".to_string(),
+        fontdb: Arc::clone(diagram_fontdb()),
+        ..UsvgOptions::default()
+    };
+    Tree::from_str(&svg, &usvg_opts).map_err(|e| {
+        let msg = format!("SVG parse error: {e}");
+        DiagramDiagnostic {
+            line: parse_mermaid_error_line(&msg),
+            message: msg,
+        }
+    })?;
+    Ok(())
+}
+
 /// Rasterized Mermaid diagram bitmap ready for GPU upload as a GPUI `RenderImage`.
 #[derive(Debug, Clone)]
 pub struct RenderedDiagram {
@@ -158,7 +215,7 @@ impl MermaidCacheKey {
     }
 }
 
-pub type CachedDiagramResult = Result<Arc<RenderedDiagram>, String>;
+pub type CachedDiagramResult = Result<Arc<RenderedDiagram>, DiagramDiagnostic>;
 
 /// Bounded LRU-style cache for rasterized Mermaid diagrams.
 pub struct MermaidCache {
@@ -213,7 +270,12 @@ impl MermaidCache {
             return existing.clone();
         }
         self.misses += 1;
-        let rendered = render_mermaid_to_bitmap(source, opts).map(Arc::new);
+        let rendered = render_mermaid_to_bitmap(source, opts)
+            .map(Arc::new)
+            .map_err(|msg| DiagramDiagnostic {
+                line: parse_mermaid_error_line(&msg),
+                message: msg,
+            });
 
         if self.entries.len() >= self.capacity
             && let Some(oldest) = self.order.pop_front()
