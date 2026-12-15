@@ -23,6 +23,8 @@ Mark is structured into four strictly layered modules so that all core logic—t
       │    hiding & byte mapping  │  └───────────────────────────────┘
       │  • links.rs               │
       │    local .md & #section   │
+      │  • table.rs               │
+      │    in-grid WYSIWYG tables │
       │  • highlight.rs           │
       │    syntect code colors    │
       └─────────────┬─────────────┘
@@ -93,7 +95,10 @@ To render inline LaTeX equations (`$e^{i\pi}+1=0$`) seamlessly inside GPUI's nat
 ### 3.4 Link Resolution & Heading Anchors (`links.rs`)
 `resolve_link(raw_url, active_file, fallback_dir)` classifies Ctrl/Cmd-clicked (and Ctrl/Cmd-hovered) Markdown links into same-document anchors (`#section`), local Markdown files (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdx`, relative/absolute/`file://`, with optional `#section` fragments), missing local files, existing non-Markdown local files, and external URLs. Heading anchors are generated in `parse_markdown` using GitHub/GFM slug rules (stripping inline Markdown and trailing ATX hashes, deduplicating as `slug`, `slug-1`, `slug-2`) alongside explicit `{#custom-id}` heading attributes.
 
-### 3.5 Code Syntax Highlighting (`highlight.rs`)
+### 3.5 WYSIWYG Table Engine (`table.rs`)
+`parse_table_grid` scans pipe-delimited rows (respecting `\|` escapes and backtick inline code spans) into exact `raw_range` and trimmed `content_range` byte spans per cell, enabling lossless per-cell editing directly inside the rendered grid with content-weighted column widths (`compute_column_widths`), live inline formatting (`project_table_cell`, including `<br>` line breaks, inline math, and Ctrl+Click links), boundary guardrails (`sanitize_table_cell_input`, clamped Backspace/Delete), keyboard cell navigation (`tab_next_cell`, `tab_prev_cell`, `enter_next_row`), and atomic undoable structural mutations (`+Row`, `−Row`, `+Col`, `−Col`, column alignment, `Format`, `Delete`, plus a `Source` toggle) driven from a compact floating toolbar above the focused table.
+
+### 3.6 Code Syntax Highlighting (`highlight.rs`)
 `SyntaxHighlighter::global()` lazily initializes `syntect`'s default syntax & theme sets (`InspiredGitHub` for Light mode, `base16-ocean.dark` for Dark mode) and produces byte-offset RGBA spans for each line inside a fenced code block.
 
 ---

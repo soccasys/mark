@@ -46,7 +46,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
   - Smart `Enter` (auto-continues markers, increments ordered numbers, exits list when pressing `Enter` on an empty item).
   - Direct mouse click on rendered checkboxes to toggle `[ ]` ↔ `[x]` as an undoable edit.
 - **FR-15:** Fenced code blocks (```` ```lang ```` / `~~~`) rendered in styled rounded cards with language badges and `syntect` syntax highlighting (adapting to light/dark theme).
-- **FR-16:** GFM tables with Left/Center/Right column alignments: rendered as a styled table grid when unfocused, and editable monospace source + live rendered table preview when focused.
+- **FR-16:** GFM tables with Left/Center/Right column alignments and content-weighted column widths: direct in-grid WYSIWYG cell editing with live inline formatting (**bold**, *italic*, `` `code` ``, clickable links, `$inline math$`, `<br>` line breaks), `Tab`/`Shift+Tab`/`Enter` cell & row navigation, cell boundary guardrails (auto-escaping `|` to `\|`, clamping Backspace/Delete inside cells), and a compact floating toolbar above the focused table (`+Row`, `−Row`, `+Col`, `−Col`, `Left`/`Center`/`Right`, `Format`, `Source` toggle, `Delete`).
 - **FR-17:** Thematic breaks (`---`, `***`, `___`), footnote definitions (`[^1]: ...`), and standalone local image blocks (`![alt](path)`).
 
 ### 3.4 Mathematics / LaTeX Support

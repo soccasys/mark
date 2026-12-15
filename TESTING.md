@@ -116,7 +116,17 @@ cargo test
 | `focused_link_projection_exposes_full_span_as_clickable` | Verifies unfocused links expose only their label as clickable while focused links expose the full revealed `[label](url)` span. |
 | `helpers_percent_decode_slug_and_hover_preview` | Verifies UTF-8 percent-decoding, slug generation, and hover preview labels. |
 
-### 2.9 Unit Tests & On-Demand Performance Benchmark
+### 2.9 WYSIWYG Table Editing Suite (`tests/table_editing.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `parses_table_grid_with_escaped_pipes_inline_code_and_empty_cells` | Verifies exact pipe scanning across `\|` escapes, `` `a | b` `` inline code, and safe insertion offsets inside empty padded cells (`|   |`). |
+| `tab_and_enter_navigation_appends_and_exits_empty_rows` | Verifies `Tab` / `Shift+Tab` cell traversal, automatic row append at the last cell, and `Enter` removing an empty trailing row to exit below the table. |
+| `structural_table_edits_are_atomic_and_undoable` | Exercises `+Col`, `AlignCenter`, `+Row`, `−Row`, `−Col`, `Format`, and `DeleteTable` and verifies full undo unwind restores the exact initial Markdown byte-for-byte. |
+| `cell_br_splitting_and_contextual_reveal_and_sanitization` | Verifies `<br>` / `<br/>` / `<br />` splitting (ignoring `` `<br>` `` in inline code), contextual `<br>` reveal, inline link projection inside cells, and `|` / `\n` input sanitization. |
+| `content_weighted_column_widths_respect_bounds_and_sum_to_total` | Verifies proportional column sizing with min/max clamps and exact total width sum across 3-column and 10-column tables. |
+
+### 2.10 Unit Tests & On-Demand Performance Benchmark
 
 - **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`):**
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.
@@ -150,7 +160,7 @@ Run `cargo run` (opens `samples/welcome.md`) and verify:
 - [ ] **Live Preview Reveal:** Clicking into `**bold**`, `*italic*`, `` `code` ``, or `[link](url)` reveals muted syntax delimiters; moving away hides them cleanly.
 - [ ] **Inline & Display Math:** Euler's identity and the quadratic formula render inline inside prose; clicking a display equation opens the source editor + live-updating Typst preview; editing `\sqrt{\pi}` updates the preview live; pressing `Ctrl+Z` reverts it.
 - [ ] **Interactive Task Checkboxes:** Clicking `- [ ]` toggles to checked blue box with `✓`; pressing `Ctrl+Z` unchecks it.
-- [ ] **GFM Tables:** Table renders with shaded header and column alignment when unfocused; clicking it reveals editable source + live table preview below.
+- [ ] **GFM Tables (In-Grid WYSIWYG):** Click directly into any cell to edit live with proportional columns, inline bold/code/links/math, and `<br>` line breaks (`Shift+Enter`); navigate cells via `Tab`/`Shift+Tab`/`Enter`/arrows; use the floating table bar (`+Row`, `−Row`, `+Col`, `−Col`, `Left`/`Center`/`Right`, `Format`, `Source`/`WYSIWYG` toggle, `Delete`) and verify every edit undoes cleanly with `Ctrl+Z`.
 - [ ] **Outline Sidebar & Scrollbar:** Clicking the top-left `☰` button in the editor viewport (or `Ctrl+\`) toggles the scrollable Outline sidebar; dragging the vertical scrollbar scrolls smoothly only while the left mouse button is held and stops immediately on release.
 - [ ] **Find Bar:** `Ctrl+F` opens find bar, typing highlights all matches, `Enter` cycles matches, `Esc` closes and returns focus to the editor.
 - [ ] **Themes & Zoom:** `Ctrl+Shift+D` switches cleanly between Light and Dark themes (including code highlighting, math ink, and Mermaid diagrams); `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` scales fonts and math cleanly.

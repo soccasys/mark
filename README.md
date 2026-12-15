@@ -9,7 +9,7 @@ Designed to feel clean and typographically polished like MarkText—without Elec
 ## Highlights
 
 - **Source-Truth Live Preview (WYSIWYG):** Your `.md` file is always the exact plain-text source of truth. Formatting syntax (`**`, `*`, `## `, `` ` ``, `[label](url)`, `$...$`) hides smoothly when you are reading and reveals automatically when your cursor enters the span. Multi-line paragraphs, list items (including continuations after display math or blank lines), and blockquotes reflow soft line breaks into inter-word justified prose while preserving exact raw newlines in the file.
-- **Full CommonMark + GFM Support:** Headings (H1–H6), bold/italic/strikethrough, inline code, syntax-highlighted fenced code blocks (`syntect`), blockquotes, nested bullet/ordered lists, interactive clickable task checkboxes (`- [ ]` / `- [x]`), GFM tables with column alignments and live preview, horizontal rules, footnotes, and local image previews.
+- **Full CommonMark + GFM Support:** Headings (H1–H6), bold/italic/strikethrough, inline code, syntax-highlighted fenced code blocks (`syntect`), blockquotes, nested bullet/ordered lists, interactive clickable task checkboxes (`- [ ]` / `- [x]`), in-grid WYSIWYG GFM tables (content-weighted columns, inline formatting & math per cell, `<br>` breaks, `Tab`/`Enter` navigation, floating row/column/alignment/format/source toolbar), horizontal rules, footnotes, and local image previews.
 - **Pure-Rust LaTeX Math (`mitex` + `typst`):**
   - Inline math (`$e^{i\pi} + 1 = 0$`) renders crisply inside prose with New Computer Modern Math.
   - Display math (`$$...$$`) renders centered at native HiDPI resolution, opening a live side-by-side LaTeX source editor + preview card when focused.

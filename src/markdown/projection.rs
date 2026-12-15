@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use super::parser::{InlineKind, InlineSpan};
+use super::table::split_cell_br_segments;
 
 /// Visual style flags applied to a contiguous slice of projected display text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -170,6 +171,57 @@ where
             &mut inline_math_slots,
         ));
     }
+    out
+}
+
+/// Projects a single GFM table cell's raw text into one or more stacked `ProjectedLine`s split
+/// on `<br>` / `<br/>` / `<br />` tags (hiding the `<br>` tag when unfocused and revealing it in
+/// `syntax_marker` style when touched by the cursor). All inline formatting (`**bold**`, `*italic*`,
+/// `` `code` ``, `[links](url)`, `$inline math$`) is projected normally inside each cell.
+pub fn project_table_cell<F>(
+    cell_text: &str,
+    cell_start_byte: usize,
+    inlines: &[&InlineSpan],
+    active_selection: Range<usize>,
+    mut inline_math_slots: F,
+) -> Vec<ProjectedLine>
+where
+    F: FnMut(&str) -> Option<usize>,
+{
+    let raw_segments = split_cell_br_segments(cell_text);
+    let mut out = Vec::with_capacity(raw_segments.len());
+
+    for (seg_local, br_len) in raw_segments {
+        let seg_text = &cell_text[seg_local.clone()];
+        let seg_start_byte = cell_start_byte + seg_local.start;
+        if br_len == 0 {
+            out.push(project_line(
+                seg_text,
+                seg_start_byte,
+                0,
+                false,
+                false,
+                inlines,
+                active_selection.clone(),
+                &mut inline_math_slots,
+            ));
+        } else {
+            let src = [ProseSourceLine {
+                text: seg_text,
+                start_byte: seg_start_byte,
+                prefix_len: 0,
+                always_hide_prefix: false,
+            }];
+            out.push(project_prose_segment(
+                &src,
+                br_len,
+                inlines,
+                active_selection.clone(),
+                &mut inline_math_slots,
+            ));
+        }
+    }
+
     out
 }
 

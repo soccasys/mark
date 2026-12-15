@@ -16,7 +16,8 @@ use smallvec::SmallVec;
 use crate::diagram::{MermaidCache, MermaidCacheKey, MermaidRenderOptions, RenderedDiagram};
 use crate::markdown::{
     InlineStyle, ProjectedLine, ProseSourceLine, SyntaxHighlighter, TableAlignment, TableRow,
-    VisualBlockKind, blockquote_prefix_len, project_line, project_prose_block,
+    VisualBlockKind, blockquote_prefix_len, compute_column_widths, locate_in_table,
+    parse_table_grid, project_line, project_prose_block, project_table_cell,
 };
 use crate::math::{MathCache, MathCacheKey, MathEngine, MathRenderOptions, RenderedMath};
 
@@ -144,11 +145,35 @@ impl LaidOutLine {
         self.rows.len() - 1
     }
 
+    fn row_align_offset_x(&self, row: &VisualRow) -> f32 {
+        if row.justified_words.is_some() || matches!(self.text_align, TextAlign::Left) {
+            return 0.0;
+        }
+        let avail_w: f32 = self.bounds.size.width.into();
+        let row_w: f32 = (self.wrapped.unwrapped_layout.x_for_index(row.trimmed_end)
+            - self
+                .wrapped
+                .unwrapped_layout
+                .x_for_index(row.display_range.start))
+        .into();
+        match self.text_align {
+            TextAlign::Center => ((avail_w - row_w) * 0.5).max(0.0),
+            TextAlign::Right => (avail_w - row_w).max(0.0),
+            TextAlign::Left => 0.0,
+        }
+    }
+
     /// Returns the local (origin-relative) pixel position of `disp_idx` within this laid-out line,
-    /// accounting for inter-word justification on justified rows.
+    /// accounting for inter-word justification and Left/Center/Right text alignment.
     pub fn position_for_index(&self, disp_idx: usize) -> Option<Point<Pixels>> {
         if self.projection.display_text.is_empty() {
-            return Some(point(px(0.0), px(0.0)));
+            let avail_w: f32 = self.bounds.size.width.into();
+            let empty_x = match self.text_align {
+                TextAlign::Center => avail_w * 0.5,
+                TextAlign::Right => (avail_w - 2.0).max(0.0),
+                TextAlign::Left => 0.0,
+            };
+            return Some(point(px(empty_x), px(0.0)));
         }
         let idx = disp_idx.min(self.projection.display_text.len());
         let row_idx = self.visual_row_for_index(idx);
@@ -173,7 +198,8 @@ impl LaidOutLine {
         }
 
         let row_start_x = self.wrapped.unwrapped_layout.x_for_index(row.display_range.start);
-        let x = (self.wrapped.unwrapped_layout.x_for_index(idx) - row_start_x).max(px(0.0));
+        let align_offset = px(self.row_align_offset_x(row));
+        let x = align_offset + (self.wrapped.unwrapped_layout.x_for_index(idx) - row_start_x).max(px(0.0));
         Some(point(x, y))
     }
 
@@ -214,7 +240,9 @@ impl LaidOutLine {
 
         let row_start_x = self.wrapped.unwrapped_layout.x_for_index(row.display_range.start);
         let row_end_x = self.wrapped.unwrapped_layout.x_for_index(row.trimmed_end);
-        let target_x = row_start_x + x.max(px(0.0));
+        let align_offset = self.row_align_offset_x(row);
+        let adjusted_x = px((xf - align_offset).max(0.0));
+        let target_x = row_start_x + adjusted_x;
         if target_x >= row_end_x {
             return row.trimmed_end;
         }
@@ -231,7 +259,22 @@ impl LaidOutLine {
     }
 }
 
-/// Interactive hitbox for checkboxes, collapsed display math, tables, or links.
+/// Action triggered from the compact floating toolbar above a focused GFM table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableAction {
+    InsertRowBelow,
+    DeleteRow,
+    InsertColumnRight,
+    DeleteColumn,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    FormatTable,
+    ToggleSource,
+    DeleteTable,
+}
+
+/// Interactive hitbox for checkboxes, collapsed display math, tables, table toolbar buttons, or links.
 #[derive(Clone)]
 pub enum HitRegion {
     Checkbox {
@@ -245,6 +288,10 @@ pub enum HitRegion {
     Link {
         bounds: Bounds<Pixels>,
         url: String,
+    },
+    TableAction {
+        bounds: Bounds<Pixels>,
+        action: TableAction,
     },
 }
 
@@ -378,6 +425,17 @@ impl LayoutSnapshot {
         None
     }
 
+    pub fn table_action_at(&self, pos: Point<Pixels>) -> Option<TableAction> {
+        for region in &self.hit_regions {
+            if let HitRegion::TableAction { bounds, action } = region
+                && bounds.contains(&pos)
+            {
+                return Some(*action);
+            }
+        }
+        None
+    }
+
     pub fn focus_region_at(&self, pos: Point<Pixels>) -> Option<usize> {
         for region in &self.hit_regions {
             if let HitRegion::FocusRange {
@@ -392,8 +450,23 @@ impl LayoutSnapshot {
         None
     }
 
-    /// Maps a window point to the closest buffer byte offset.
+    /// Maps a window point to the closest buffer byte offset (2D-aware for multi-column tables).
     pub fn buffer_offset_for_point(&self, pos: Point<Pixels>) -> Option<usize> {
+        // 1. Exact 2D hit inside an editable laid-out line (including WYSIWYG table cells).
+        for line in &self.lines {
+            if line.bounds.contains(&pos) {
+                let local = point(
+                    (pos.x - line.bounds.left()).max(px(0.0)),
+                    (pos.y - line.bounds.top())
+                        .max(px(0.0))
+                        .min((line.bounds.size.height - px(1.0)).max(px(0.0))),
+                );
+                let disp_idx = line.closest_index_for_position(local);
+                return Some(line.projection.display_to_buffer(disp_idx));
+            }
+        }
+
+        // 2. Fallback to focus regions (collapsed math/mermaid/image/HR/TOC, or table cell padding).
         if let Some(target) = self.focus_region_at(pos) {
             return Some(target);
         }
@@ -401,21 +474,34 @@ impl LayoutSnapshot {
             return Some(0);
         }
 
-        // Find the line whose vertical span contains `pos.y`, or the closest line vertically.
+        // 3. Closest line in 2D (preferring lines overlapping `pos.y` with smallest horizontal gap).
+        let px_f: f32 = pos.x.into();
+        let py_f: f32 = pos.y.into();
         let mut best_line: Option<&LaidOutLine> = None;
-        let mut best_dist = f32::INFINITY;
+        let mut best_key = (f32::INFINITY, f32::INFINITY);
 
         for line in &self.lines {
             let top: f32 = line.bounds.top().into();
             let bottom: f32 = line.bounds.bottom().into();
-            let py: f32 = pos.y.into();
-            if py >= top && py <= bottom {
-                best_line = Some(line);
-                break;
-            }
-            let dist = if py < top { top - py } else { py - bottom };
-            if dist < best_dist {
-                best_dist = dist;
+            let left: f32 = line.bounds.left().into();
+            let right: f32 = line.bounds.right().into();
+            let dy = if py_f < top {
+                top - py_f
+            } else if py_f > bottom {
+                py_f - bottom
+            } else {
+                0.0
+            };
+            let dx = if px_f < left {
+                left - px_f
+            } else if px_f > right {
+                px_f - right
+            } else {
+                0.0
+            };
+            let key = (dy, dx);
+            if key.0 < best_key.0 || (key.0 == best_key.0 && key.1 < best_key.1) {
+                best_key = key;
                 best_line = Some(line);
             }
         }
@@ -2144,8 +2230,40 @@ impl Element for MarkdownEditorElement {
 
                     VisualBlockKind::Table { alignments, rows } => {
                         cursor_y += 10.0;
+                        let active_table_loc = if block_focused {
+                            locate_in_table(buffer, parsed_ref, caret_byte).map(|(_, loc)| loc)
+                        } else {
+                            None
+                        };
+                        let show_source = block_focused && ws.table_source_mode;
+
+                        // Compact floating table toolbar directly above the focused table.
                         if block_focused {
-                            // Focused: monospace editable rows + live rendered GFM table below!
+                            let bar_h = 28.0;
+                            let bar_sy = viewport_top + cursor_y - scroll_y;
+                            if bar_sy + bar_h >= viewport_top - 40.0
+                                && bar_sy <= viewport_bottom + 40.0
+                            {
+                                paint_table_toolbar(
+                                    window,
+                                    content_left,
+                                    bar_sy,
+                                    content_width,
+                                    bar_h,
+                                    active_table_loc.as_ref(),
+                                    show_source,
+                                    ws.hovered_table_action,
+                                    &theme,
+                                    &mut background_items,
+                                    &mut text_items,
+                                    &mut snapshot.hit_regions,
+                                );
+                            }
+                            cursor_y += bar_h + 6.0;
+                        }
+
+                        if show_source {
+                            // Source mode: monospace editable pipe rows + live rendered preview below.
                             let card_start_y = cursor_y;
                             let pad_x = 14.0;
                             let inner_w = (content_width - pad_x * 2.0).max(120.0);
@@ -2263,29 +2381,303 @@ impl Element for MarkdownEditorElement {
                             );
                             cursor_y += table_h;
                         } else {
-                            let sy = viewport_top + cursor_y - scroll_y;
-                            let table_h = paint_gfm_table(
-                                window,
-                                rows,
-                                alignments,
-                                content_left,
-                                sy,
+                            // In-grid WYSIWYG table mode (default both when reading and editing!):
+                            // - Content-weighted proportional column widths
+                            // - Full inline formatting (**bold**, `code`, links, $math$, <br>) per cell
+                            // - Direct click-into-cell editing with active cell highlight ring
+                            let grid = parse_table_grid(buffer, block.line_range.clone(), alignments);
+                            let col_count = grid.col_count;
+                            let table_font_size = base_size * 0.94;
+                            let cell_lh = table_font_size * 1.48;
+                            let cell_pad_x = 12.0;
+                            let cell_pad_y = 8.0;
+                            let table_nbsp =
+                                measure_nbsp_width(window, table_font_size, theme.text);
+                            let active_cell = active_table_loc
+                                .as_ref()
+                                .map(|loc| (loc.row, loc.col));
+
+                            // Pass 1: Project every cell and measure natural unconstrained column widths.
+                            struct ProjectedCellSegment {
+                                proj: ProjectedLine,
+                                shaped_text: String,
+                                runs: Vec<TextRun>,
+                                math_imgs: Vec<(Range<usize>, GpuiMathImage)>,
+                            }
+                            struct ProjectedCell {
+                                focus_byte: usize,
+                                segments: Vec<ProjectedCellSegment>,
+                            }
+
+                            let mut projected_rows: Vec<(bool, Vec<ProjectedCell>)> =
+                                Vec::with_capacity(grid.rows.len());
+                            let mut natural_col_widths = vec![0.0_f32; col_count];
+
+                            for grid_row in &grid.rows {
+                                let weight = if grid_row.is_header {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                };
+                                let color = if grid_row.is_header {
+                                    theme.heading
+                                } else {
+                                    theme.text
+                                };
+                                let mut row_cells = Vec::with_capacity(col_count);
+
+                                for (ci, col_natural_w) in
+                                    natural_col_widths.iter_mut().enumerate()
+                                {
+                                    let (cell_text, cell_start, focus_byte, cell_inlines) =
+                                        if let Some(cell) = grid_row.cells.get(ci) {
+                                            let inl = parsed_ref
+                                                .inlines_in(cell.content_range.clone());
+                                            (
+                                                cell.raw_text.as_str(),
+                                                cell.content_range.start,
+                                                cell.content_range.end,
+                                                inl,
+                                            )
+                                        } else {
+                                            (
+                                                "",
+                                                grid_row.line_byte_range.end,
+                                                grid_row.line_byte_range.end,
+                                                Vec::new(),
+                                            )
+                                        };
+
+                                    let mut math_slots_rendered: HashMap<String, GpuiMathImage> =
+                                        HashMap::new();
+                                    let segs = project_table_cell(
+                                        cell_text,
+                                        cell_start,
+                                        &cell_inlines,
+                                        sel_range.clone(),
+                                        |latex| {
+                                            let opts = MathRenderOptions {
+                                                font_size_px: table_font_size,
+                                                color_rgb: theme.text_rgb,
+                                                scale_factor,
+                                                display_mode: false,
+                                            };
+                                            let img = get_or_render_gpui_math(
+                                                &mut ws.math_cache,
+                                                &mut ws.ui_math_images,
+                                                latex,
+                                                opts,
+                                            )?;
+                                            let slots = ((img.logical_width + 4.0) / table_nbsp)
+                                                .ceil()
+                                                .max(1.0)
+                                                as usize;
+                                            math_slots_rendered.insert(latex.to_string(), img);
+                                            Some(slots)
+                                        },
+                                    );
+
+                                    let mut built_segs = Vec::with_capacity(segs.len());
+                                    for proj in segs {
+                                        let (shaped_text, runs) = build_runs_for_projection(
+                                            &proj,
+                                            PROSE_FONT,
+                                            weight,
+                                            color,
+                                            &theme,
+                                        );
+                                        let natural_w: f32 = if proj.display_text.is_empty() {
+                                            0.0
+                                        } else {
+                                            window
+                                                .text_system()
+                                                .shape_line(
+                                                    SharedString::from(shaped_text.clone()),
+                                                    px(table_font_size),
+                                                    &runs,
+                                                    None,
+                                                )
+                                                .width
+                                                .into()
+                                        };
+                                        *col_natural_w = col_natural_w.max(natural_w);
+                                        let math_imgs = collect_inline_math_images(
+                                            &proj,
+                                            &math_slots_rendered,
+                                        );
+                                        built_segs.push(ProjectedCellSegment {
+                                            proj,
+                                            shaped_text,
+                                            runs,
+                                            math_imgs,
+                                        });
+                                    }
+
+                                    row_cells.push(ProjectedCell {
+                                        focus_byte,
+                                        segments: built_segs,
+                                    });
+                                }
+                                projected_rows.push((grid_row.is_header, row_cells));
+                            }
+
+                            let col_widths = compute_column_widths(
+                                &natural_col_widths,
                                 content_width,
-                                base_size * 0.94,
-                                viewport_top,
-                                viewport_bottom,
-                                &theme,
-                                &mut background_items,
-                                &mut text_items,
+                                cell_pad_x,
                             );
-                            snapshot.hit_regions.push(HitRegion::FocusRange {
-                                bounds: Bounds::new(
-                                    point(px(content_left), px(sy)),
-                                    size(px(content_width), px(table_h)),
-                                ),
-                                target_byte: block.byte_range.start,
-                            });
-                            cursor_y += table_h;
+
+                            // Pass 2: Shape each cell at its column width, paint grid + live cells.
+                            for (ri, (is_header, row_cells)) in
+                                projected_rows.into_iter().enumerate()
+                            {
+                                let mut shaped_row = Vec::with_capacity(col_count);
+                                let mut row_h = cell_lh + cell_pad_y * 2.0;
+
+                                for (ci, cell) in row_cells.into_iter().enumerate() {
+                                    let inner_w = (col_widths[ci] - cell_pad_x * 2.0).max(24.0);
+                                    let mut seg_shapes = Vec::with_capacity(cell.segments.len());
+                                    let mut total_cell_h = 0.0_f32;
+                                    for seg in cell.segments {
+                                        let wrapped = shape_single_line(
+                                            window,
+                                            &seg.shaped_text,
+                                            table_font_size,
+                                            &seg.runs,
+                                            inner_w,
+                                        );
+                                        let sh: f32 = wrapped.size(px(cell_lh)).height.into();
+                                        total_cell_h += sh;
+                                        seg_shapes.push((seg.proj, wrapped, sh, seg.math_imgs));
+                                    }
+                                    row_h = row_h.max(total_cell_h + cell_pad_y * 2.0);
+                                    shaped_row.push((cell.focus_byte, seg_shapes));
+                                }
+
+                                let row_sy = viewport_top + cursor_y - scroll_y;
+                                let row_visible = row_sy + row_h >= viewport_top - 60.0
+                                    && row_sy <= viewport_bottom + 60.0;
+
+                                if row_visible {
+                                    let row_bg = if is_header {
+                                        theme.table_header_bg
+                                    } else {
+                                        theme.bg
+                                    };
+                                    background_items.push(PaintItem::Quad(quad(
+                                        Bounds::new(
+                                            point(px(content_left), px(row_sy)),
+                                            size(px(content_width), px(row_h)),
+                                        ),
+                                        Corners::all(px(0.0)),
+                                        row_bg,
+                                        Edges::all(px(1.0)),
+                                        theme.border,
+                                        BorderStyle::Solid,
+                                    )));
+                                }
+
+                                let mut cell_x = content_left;
+                                for (ci, (focus_byte, seg_shapes)) in
+                                    shaped_row.into_iter().enumerate()
+                                {
+                                    let col_w = col_widths[ci];
+                                    let cell_bounds = Bounds::new(
+                                        point(px(cell_x), px(row_sy)),
+                                        size(px(col_w), px(row_h)),
+                                    );
+
+                                    if row_visible {
+                                        if ci > 0 {
+                                            background_items.push(PaintItem::Quad(fill(
+                                                Bounds::new(
+                                                    point(px(cell_x), px(row_sy)),
+                                                    size(px(1.0), px(row_h)),
+                                                ),
+                                                theme.border,
+                                            )));
+                                        }
+                                        if block_focused && active_cell == Some((ri, ci)) {
+                                            background_items.push(PaintItem::Quad(quad(
+                                                cell_bounds,
+                                                Corners::all(px(2.0)),
+                                                theme.accent.opacity(0.06),
+                                                Edges::all(px(1.5)),
+                                                theme.accent.opacity(0.85),
+                                                BorderStyle::Solid,
+                                            )));
+                                        }
+                                    }
+
+                                    let align = match grid
+                                        .alignments
+                                        .get(ci)
+                                        .copied()
+                                        .unwrap_or(TableAlignment::None)
+                                    {
+                                        TableAlignment::Center => TextAlign::Center,
+                                        TableAlignment::Right => TextAlign::Right,
+                                        _ => TextAlign::Left,
+                                    };
+                                    let text_w = (col_w - cell_pad_x * 2.0).max(24.0);
+                                    let mut seg_y = row_sy + cell_pad_y;
+
+                                    for (proj, wrapped, seg_h, math_imgs) in seg_shapes {
+                                        let seg_bounds = Bounds::new(
+                                            point(px(cell_x + cell_pad_x), px(seg_y)),
+                                            size(px(text_w), px(seg_h)),
+                                        );
+                                        let laid_out = LaidOutLine::plain(
+                                            seg_bounds,
+                                            px(cell_lh),
+                                            wrapped.clone(),
+                                            proj,
+                                            math_imgs,
+                                            align,
+                                        );
+                                        if row_visible {
+                                            paint_line_selection_and_caret(
+                                                &laid_out,
+                                                selection,
+                                                is_focused,
+                                                &find_matches,
+                                                active_match,
+                                                marked_range.as_ref(),
+                                                &theme,
+                                                &mut background_items,
+                                                &mut overlay_items,
+                                                &mut snapshot.caret_bounds,
+                                            );
+                                            text_items.push(PaintItem::Line {
+                                                origin: seg_bounds.origin,
+                                                line_height: px(cell_lh),
+                                                align,
+                                                bounds: Some(seg_bounds),
+                                                wrapped,
+                                            });
+                                            paint_inline_math_slots(
+                                                &laid_out,
+                                                &mut overlay_items,
+                                            );
+                                        }
+                                        register_link_hitboxes(
+                                            &laid_out,
+                                            &mut snapshot.hit_regions,
+                                        );
+                                        snapshot.lines.push(laid_out);
+                                        seg_y += seg_h;
+                                    }
+
+                                    // Cell padding fallback hitbox so clicking anywhere inside a cell focuses it.
+                                    snapshot.hit_regions.push(HitRegion::FocusRange {
+                                        bounds: cell_bounds,
+                                        target_byte: focus_byte,
+                                    });
+                                    cell_x += col_w;
+                                }
+
+                                cursor_y += row_h;
+                            }
                         }
                         cursor_y += 12.0;
                     }
@@ -3207,12 +3599,9 @@ fn paint_line_selection_and_caret(
     let head = selection.head;
     if head >= line_buf.start && head <= line_buf.end {
         let disp = proj.buffer_to_display(head);
-        let rel_pos = if proj.display_text.is_empty() {
-            point(px(0.0), px(0.0))
-        } else {
-            line.position_for_index(disp)
-                .unwrap_or_else(|| point(px(0.0), px(0.0)))
-        };
+        let rel_pos = line
+            .position_for_index(disp)
+            .unwrap_or_else(|| point(px(0.0), px(0.0)));
         let caret_rect = Bounds::new(
             point(
                 line.bounds.left() + rel_pos.x,
@@ -3600,6 +3989,215 @@ fn paint_math_preview(
                 bounds: None,
                 wrapped: line,
             });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_table_toolbar(
+    window: &Window,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    loc: Option<&crate::markdown::TableLocation>,
+    in_source_mode: bool,
+    hovered: Option<TableAction>,
+    theme: &Theme,
+    background_items: &mut Vec<PaintItem>,
+    text_items: &mut Vec<PaintItem>,
+    hit_regions: &mut Vec<HitRegion>,
+) {
+    let can_del_row = loc.is_some_and(|l| l.row > 0 && l.row_count > 1);
+    let can_del_col = loc.is_some_and(|l| l.col_count > 1);
+    let active_align = loc.map(|l| l.col_alignment).unwrap_or(TableAlignment::None);
+
+    let bar_bounds = Bounds::new(point(px(left), px(top)), size(px(width), px(height)));
+    background_items.push(PaintItem::Quad(quad(
+        bar_bounds,
+        Corners::all(px(6.0)),
+        theme.surface,
+        Edges::all(px(1.0)),
+        theme.border,
+        BorderStyle::Solid,
+    )));
+
+    enum BarEntry {
+        Btn {
+            label: &'static str,
+            action: TableAction,
+            enabled: bool,
+            active: bool,
+            danger: bool,
+        },
+        Sep,
+    }
+
+    let entries = [
+        BarEntry::Btn {
+            label: "+Row",
+            action: TableAction::InsertRowBelow,
+            enabled: true,
+            active: false,
+            danger: false,
+        },
+        BarEntry::Btn {
+            label: "−Row",
+            action: TableAction::DeleteRow,
+            enabled: can_del_row,
+            active: false,
+            danger: false,
+        },
+        BarEntry::Btn {
+            label: "+Col",
+            action: TableAction::InsertColumnRight,
+            enabled: true,
+            active: false,
+            danger: false,
+        },
+        BarEntry::Btn {
+            label: "−Col",
+            action: TableAction::DeleteColumn,
+            enabled: can_del_col,
+            active: false,
+            danger: false,
+        },
+        BarEntry::Sep,
+        BarEntry::Btn {
+            label: "Left",
+            action: TableAction::AlignLeft,
+            enabled: true,
+            active: matches!(active_align, TableAlignment::Left | TableAlignment::None),
+            danger: false,
+        },
+        BarEntry::Btn {
+            label: "Center",
+            action: TableAction::AlignCenter,
+            enabled: true,
+            active: active_align == TableAlignment::Center,
+            danger: false,
+        },
+        BarEntry::Btn {
+            label: "Right",
+            action: TableAction::AlignRight,
+            enabled: true,
+            active: active_align == TableAlignment::Right,
+            danger: false,
+        },
+        BarEntry::Sep,
+        BarEntry::Btn {
+            label: "Format",
+            action: TableAction::FormatTable,
+            enabled: true,
+            active: false,
+            danger: false,
+        },
+        BarEntry::Btn {
+            label: if in_source_mode { "WYSIWYG" } else { "Source" },
+            action: TableAction::ToggleSource,
+            enabled: true,
+            active: in_source_mode,
+            danger: false,
+        },
+        BarEntry::Sep,
+        BarEntry::Btn {
+            label: "Delete",
+            action: TableAction::DeleteTable,
+            enabled: true,
+            active: false,
+            danger: true,
+        },
+    ];
+
+    let font_size = 11.5;
+    let btn_h = (height - 6.0).max(18.0);
+    let btn_y = top + (height - btn_h) * 0.5;
+    let mut x = left + 6.0;
+
+    for entry in entries {
+        match entry {
+            BarEntry::Sep => {
+                background_items.push(PaintItem::Quad(fill(
+                    Bounds::new(point(px(x + 2.0), px(top + 6.0)), size(px(1.0), px(height - 12.0))),
+                    theme.border,
+                )));
+                x += 8.0;
+            }
+            BarEntry::Btn {
+                label,
+                action,
+                enabled,
+                active,
+                danger,
+            } => {
+                let is_hovered = enabled && hovered == Some(action);
+                let text_color = if !enabled {
+                    theme.syntax_marker
+                } else if danger {
+                    theme.math_error
+                } else if active {
+                    theme.accent
+                } else {
+                    theme.text
+                };
+                let weight = if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                };
+                let run = vec![make_text_run(
+                    label.len(),
+                    PROSE_FONT,
+                    weight,
+                    FontStyle::Normal,
+                    text_color,
+                    None,
+                    None,
+                    None,
+                )];
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(label),
+                    px(font_size),
+                    &run,
+                    None,
+                );
+                let tw: f32 = shaped.width.into();
+                let pad_x = 7.0;
+                let btn_w = tw + pad_x * 2.0;
+                if x + btn_w > left + width - 4.0 {
+                    break;
+                }
+                let btn_bounds = Bounds::new(point(px(x), px(btn_y)), size(px(btn_w), px(btn_h)));
+
+                if active {
+                    background_items.push(PaintItem::Quad(
+                        fill(btn_bounds, theme.accent.opacity(0.14)).corner_radii(px(4.0)),
+                    ));
+                } else if is_hovered {
+                    let hover_bg = if danger {
+                        theme.math_error.opacity(0.12)
+                    } else {
+                        theme.surface_hover
+                    };
+                    background_items.push(PaintItem::Quad(
+                        fill(btn_bounds, hover_bg).corner_radii(px(4.0)),
+                    ));
+                }
+
+                text_items.push(PaintItem::ShapedSegment {
+                    origin: point(px(x + pad_x), px(btn_y)),
+                    line_height: px(btn_h),
+                    shaped: Arc::new(shaped),
+                });
+
+                if enabled {
+                    hit_regions.push(HitRegion::TableAction {
+                        bounds: btn_bounds,
+                        action,
+                    });
+                }
+                x += btn_w + 3.0;
+            }
         }
     }
 }

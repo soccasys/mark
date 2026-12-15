@@ -16,10 +16,18 @@ use crate::editor::{
     CloseTabOutcome, DiskPollEvent, EditKind, EditorCore, ExternalChange, Selection, TabManager,
 };
 use crate::export::{PdfExportOptions, export_markdown_to_pdf_file};
-use crate::markdown::{ResolvedLink, hover_preview_label, resolve_link};
+use crate::markdown::{
+    ResolvedLink, TableAlignment, TableEdit, TableGrid, TableLocation, TableNavOutcome,
+    cell_selection, delete_column_grid, delete_row_grid, delete_table_grid, enter_next_row,
+    find_table_block_at, format_table_grid, hover_preview_label, insert_column_right_grid,
+    insert_row_below_grid, locate_in_table, match_br_tag, resolve_link, sanitize_table_cell_input,
+    set_column_alignment_grid, tab_next_cell, tab_prev_cell, trailing_br_tag_len,
+};
 use crate::math::{MathCache, MathCacheKey};
 
-use super::editor_element::{GpuiMathImage, LayoutSnapshot, MarkdownEditorElement};
+use super::editor_element::{
+    GpuiMathImage, LayoutSnapshot, MarkdownEditorElement, TableAction,
+};
 use super::fonts::{MONO_FONT, PROSE_FONT};
 use super::theme::{Theme, ThemeMode};
 
@@ -337,6 +345,11 @@ pub struct MarkWorkspace {
     pub scrollbar_drag: Option<f32>,
     /// Link currently hovered while Ctrl/Cmd is held, paired with its cached status preview.
     pub hovered_link: Option<(String, StatusMessage)>,
+    /// When true, the currently focused GFM table displays raw pipe Markdown source instead
+    /// of the in-grid WYSIWYG editor (resets automatically when cursor leaves the table).
+    pub table_source_mode: bool,
+    /// Table toolbar button currently hovered by the pointer.
+    pub hovered_table_action: Option<TableAction>,
     last_mouse_position: Option<Point<Pixels>>,
     link_modifier_held: bool,
     /// Deferred target byte offset to scroll into view on the next `prepaint` (e.g. after
@@ -407,6 +420,8 @@ impl MarkWorkspace {
             scrollbar_hovered: false,
             scrollbar_drag: None,
             hovered_link: None,
+            table_source_mode: false,
+            hovered_table_action: None,
             last_mouse_position: None,
             link_modifier_held: false,
             pending_jump_byte: None,
@@ -524,8 +539,108 @@ impl MarkWorkspace {
         }
     }
 
+    fn sync_table_source_mode(&mut self) {
+        if self.table_source_mode {
+            let tab = self.tabs.active();
+            if find_table_block_at(&tab.parsed, tab.editor.selection.head).is_none() {
+                self.table_source_mode = false;
+            }
+        }
+    }
+
+    fn active_wysiwyg_table(&self) -> Option<(TableGrid, TableLocation)> {
+        if self.table_source_mode {
+            return None;
+        }
+        let tab = self.tabs.active();
+        locate_in_table(&tab.editor.buffer, &tab.parsed, tab.editor.selection.head)
+    }
+
+    fn apply_table_edit(&mut self, edit: TableEdit, window: &Window, cx: &mut Context<Self>) {
+        self.editor_mut().apply_edits_at(
+            vec![(edit.range, edit.new_text)],
+            edit.selection,
+            EditKind::Formatting,
+            Instant::now(),
+        );
+        self.after_edit(window, cx);
+    }
+
+    fn handle_table_action(
+        &mut self,
+        action: TableAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_parsed();
+        let tab = self.tabs.active();
+        let Some((grid, loc)) =
+            locate_in_table(&tab.editor.buffer, &tab.parsed, tab.editor.selection.head)
+        else {
+            return;
+        };
+
+        match action {
+            TableAction::ToggleSource => {
+                self.table_source_mode = !self.table_source_mode;
+                self.status_message = Some(StatusMessage::info(if self.table_source_mode {
+                    "Table source mode"
+                } else {
+                    "Table WYSIWYG mode"
+                }));
+                cx.notify();
+            }
+            TableAction::InsertRowBelow => {
+                let edit = insert_row_below_grid(&grid, loc.row, loc.col);
+                self.apply_table_edit(edit, window, cx);
+            }
+            TableAction::DeleteRow => {
+                if let Some(edit) = delete_row_grid(&grid, loc.row, loc.col) {
+                    self.apply_table_edit(edit, window, cx);
+                }
+            }
+            TableAction::InsertColumnRight => {
+                let edit = insert_column_right_grid(&grid, loc.row, loc.col);
+                self.apply_table_edit(edit, window, cx);
+            }
+            TableAction::DeleteColumn => {
+                if let Some(edit) = delete_column_grid(&grid, loc.row, loc.col) {
+                    self.apply_table_edit(edit, window, cx);
+                }
+            }
+            TableAction::AlignLeft => {
+                let edit = set_column_alignment_grid(&grid, loc.row, loc.col, TableAlignment::Left);
+                self.apply_table_edit(edit, window, cx);
+            }
+            TableAction::AlignCenter => {
+                let edit =
+                    set_column_alignment_grid(&grid, loc.row, loc.col, TableAlignment::Center);
+                self.apply_table_edit(edit, window, cx);
+            }
+            TableAction::AlignRight => {
+                let edit =
+                    set_column_alignment_grid(&grid, loc.row, loc.col, TableAlignment::Right);
+                self.apply_table_edit(edit, window, cx);
+            }
+            TableAction::FormatTable => {
+                let edit = format_table_grid(&grid, loc.row, loc.col);
+                self.apply_table_edit(edit, window, cx);
+                self.status_message = Some(StatusMessage::info("Formatted table"));
+                cx.notify();
+            }
+            TableAction::DeleteTable => {
+                let edit = delete_table_grid(&self.editor().buffer, &grid);
+                self.table_source_mode = false;
+                self.apply_table_edit(edit, window, cx);
+                self.status_message = Some(StatusMessage::info("Deleted table"));
+                cx.notify();
+            }
+        }
+    }
+
     fn after_edit(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.ensure_parsed();
+        self.sync_table_source_mode();
         self.status_message = None;
         self.hovered_link = None;
         self.preferred_visual_x = None;
@@ -535,6 +650,7 @@ impl MarkWorkspace {
     }
 
     fn after_selection_move(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_table_source_mode();
         self.preferred_visual_x = None;
         self.ensure_caret_visible();
         window.notify_text_selection_changed(&self.focus_handle);
@@ -542,6 +658,7 @@ impl MarkWorkspace {
     }
 
     fn after_vertical_move(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_table_source_mode();
         self.ensure_caret_visible();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -553,6 +670,8 @@ impl MarkWorkspace {
         self.scrollbar_drag = None;
         self.scrollbar_hovered = false;
         self.hovered_link = None;
+        self.table_source_mode = false;
+        self.hovered_table_action = None;
         self.preferred_visual_x = None;
         self.status_message = None;
         window.focus(&self.focus_handle, cx);
@@ -582,6 +701,40 @@ impl MarkWorkspace {
             cx.notify();
             return;
         }
+        if let Some((_, loc)) = self.active_wysiwyg_table() {
+            let sel = self.editor().selection;
+            if sel.is_empty() {
+                if sel.head <= loc.cell_range.start {
+                    return;
+                }
+                let before_cell = self.editor().buffer.slice(loc.cell_range.start..sel.head);
+                if let Some(br_len) = trailing_br_tag_len(&before_cell) {
+                    let start = sel.head - br_len;
+                    self.editor_mut().replace_range_at(
+                        start..sel.head,
+                        "",
+                        EditKind::DeleteBackward,
+                        Instant::now(),
+                    );
+                    self.after_edit(window, cx);
+                    return;
+                }
+            } else {
+                let r = sel.range();
+                let clamped_start = r.start.clamp(loc.cell_range.start, loc.cell_range.end);
+                let clamped_end = r.end.clamp(loc.cell_range.start, loc.cell_range.end);
+                if clamped_end > clamped_start {
+                    self.editor_mut().replace_range_at(
+                        clamped_start..clamped_end,
+                        "",
+                        EditKind::DeleteBackward,
+                        Instant::now(),
+                    );
+                    self.after_edit(window, cx);
+                }
+                return;
+            }
+        }
         self.editor_mut().backspace();
         self.after_edit(window, cx);
     }
@@ -589,6 +742,39 @@ impl MarkWorkspace {
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_find_bar {
             return;
+        }
+        if let Some((_, loc)) = self.active_wysiwyg_table() {
+            let sel = self.editor().selection;
+            if sel.is_empty() {
+                if sel.head >= loc.cell_range.end {
+                    return;
+                }
+                let after_cell = self.editor().buffer.slice(sel.head..loc.cell_range.end);
+                if let Some(br_len) = match_br_tag(&after_cell) {
+                    self.editor_mut().replace_range_at(
+                        sel.head..(sel.head + br_len),
+                        "",
+                        EditKind::DeleteForward,
+                        Instant::now(),
+                    );
+                    self.after_edit(window, cx);
+                    return;
+                }
+            } else {
+                let r = sel.range();
+                let clamped_start = r.start.clamp(loc.cell_range.start, loc.cell_range.end);
+                let clamped_end = r.end.clamp(loc.cell_range.start, loc.cell_range.end);
+                if clamped_end > clamped_start {
+                    self.editor_mut().replace_range_at(
+                        clamped_start..clamped_end,
+                        "",
+                        EditKind::DeleteForward,
+                        Instant::now(),
+                    );
+                    self.after_edit(window, cx);
+                }
+                return;
+            }
         }
         self.editor_mut().delete_forward();
         self.after_edit(window, cx);
@@ -605,6 +791,29 @@ impl MarkWorkspace {
             cx.notify();
             return;
         }
+        if let Some((_, loc)) = self.active_wysiwyg_table() {
+            let sel = self.editor().selection;
+            if sel.is_empty() {
+                if sel.head <= loc.cell_range.start {
+                    return;
+                }
+                let target = self
+                    .editor()
+                    .buffer
+                    .prev_word_boundary(sel.head)
+                    .max(loc.cell_range.start);
+                if target < sel.head {
+                    self.editor_mut().replace_range_at(
+                        target..sel.head,
+                        "",
+                        EditKind::DeleteBackward,
+                        Instant::now(),
+                    );
+                    self.after_edit(window, cx);
+                }
+                return;
+            }
+        }
         self.editor_mut().delete_word_backward();
         self.after_edit(window, cx);
     }
@@ -615,6 +824,29 @@ impl MarkWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some((_, loc)) = self.active_wysiwyg_table() {
+            let sel = self.editor().selection;
+            if sel.is_empty() {
+                if sel.head >= loc.cell_range.end {
+                    return;
+                }
+                let target = self
+                    .editor()
+                    .buffer
+                    .next_word_boundary(sel.head)
+                    .min(loc.cell_range.end);
+                if target > sel.head {
+                    self.editor_mut().replace_range_at(
+                        sel.head..target,
+                        "",
+                        EditKind::DeleteForward,
+                        Instant::now(),
+                    );
+                    self.after_edit(window, cx);
+                }
+                return;
+            }
+        }
         self.editor_mut().delete_word_forward();
         self.after_edit(window, cx);
     }
@@ -623,6 +855,18 @@ impl MarkWorkspace {
         if self.show_find_bar {
             self.editor_mut().find_next();
             self.after_selection_move(window, cx);
+            return;
+        }
+        if let Some((grid, loc)) = self.active_wysiwyg_table() {
+            match enter_next_row(&self.editor().buffer, &grid, &loc) {
+                TableNavOutcome::Move(sel) => {
+                    self.editor_mut().selection = sel;
+                    self.after_selection_move(window, cx);
+                }
+                TableNavOutcome::Edit(edit) => {
+                    self.apply_table_edit(edit, window, cx);
+                }
+            }
             return;
         }
         self.editor_mut().insert_newline_smart();
@@ -640,12 +884,33 @@ impl MarkWorkspace {
             self.after_selection_move(window, cx);
             return;
         }
+        if let Some((_, loc)) = self.active_wysiwyg_table() {
+            let r = self.editor().selection.range();
+            let s = r.start.clamp(loc.cell_range.start, loc.cell_range.end);
+            let e = r.end.clamp(loc.cell_range.start, loc.cell_range.end);
+            self.editor_mut()
+                .replace_range_at(s..e, "<br>", EditKind::InsertWhitespace, Instant::now());
+            self.after_edit(window, cx);
+            return;
+        }
         self.editor_mut().insert_hard_break();
         self.after_edit(window, cx);
     }
 
     fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_find_bar {
+            return;
+        }
+        if let Some((grid, loc)) = self.active_wysiwyg_table() {
+            match tab_next_cell(&grid, &loc) {
+                TableNavOutcome::Move(sel) => {
+                    self.editor_mut().selection = sel;
+                    self.after_selection_move(window, cx);
+                }
+                TableNavOutcome::Edit(edit) => {
+                    self.apply_table_edit(edit, window, cx);
+                }
+            }
             return;
         }
         self.editor_mut().indent();
@@ -656,16 +921,58 @@ impl MarkWorkspace {
         if self.show_find_bar {
             return;
         }
+        if let Some((grid, loc)) = self.active_wysiwyg_table() {
+            if let Some(sel) = tab_prev_cell(&grid, &loc) {
+                self.editor_mut().selection = sel;
+                self.after_selection_move(window, cx);
+            }
+            return;
+        }
         self.editor_mut().outdent();
         self.after_edit(window, cx);
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((grid, loc)) = self.active_wysiwyg_table()
+            && self.editor().selection.is_empty()
+            && self.editor().selection.head <= loc.cell_range.start
+        {
+            if let Some(prev) = tab_prev_cell(&grid, &loc) {
+                self.editor_mut().selection = prev;
+            } else {
+                let before = grid.byte_range.start.saturating_sub(1);
+                let clamped = self.editor().buffer.clamp_to_char_boundary(before);
+                self.editor_mut().move_to(clamped, false);
+            }
+            self.after_selection_move(window, cx);
+            return;
+        }
         self.editor_mut().move_left(false);
         self.after_selection_move(window, cx);
     }
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((grid, loc)) = self.active_wysiwyg_table()
+            && self.editor().selection.is_empty()
+            && self.editor().selection.head >= loc.cell_range.end
+        {
+            if loc.col + 1 < loc.col_count
+                && let Some(next) = cell_selection(&grid, loc.row, loc.col + 1, true)
+            {
+                self.editor_mut().selection = next;
+            } else if loc.row + 1 < loc.row_count
+                && let Some(next) = cell_selection(&grid, loc.row + 1, 0, true)
+            {
+                self.editor_mut().selection = next;
+            } else {
+                let buf_len = self.editor().buffer.len_bytes();
+                let after = (grid.byte_range.end + 1).min(buf_len);
+                let clamped = self.editor().buffer.clamp_to_char_boundary(after);
+                self.editor_mut().move_to(clamped, false);
+            }
+            self.after_selection_move(window, cx);
+            return;
+        }
         self.editor_mut().move_right(false);
         self.after_selection_move(window, cx);
     }
@@ -678,6 +985,49 @@ impl MarkWorkspace {
         cx: &mut Context<Self>,
     ) {
         let head = self.editor().selection.head;
+
+        // Inside a WYSIWYG table cell: move across wrapped / `<br>` rows within the cell first,
+        // then jump cleanly to the same column in the row above/below (or exit the table).
+        if !extend
+            && let Some((grid, loc)) = self.active_wysiwyg_table()
+        {
+            if let Some((target_byte, kept_x)) = self.layout_snapshot.move_vertical_visual(
+                head,
+                delta_rows,
+                self.preferred_visual_x,
+            ) && target_byte >= loc.cell_range.start
+                && target_byte <= loc.cell_range.end
+            {
+                self.preferred_visual_x = Some(kept_x);
+                self.editor_mut().move_to(target_byte, false);
+                self.after_vertical_move(window, cx);
+                return;
+            }
+
+            if delta_rows < 0 {
+                if loc.row > 0
+                    && let Some(sel) = cell_selection(&grid, loc.row - 1, loc.col, false)
+                {
+                    self.editor_mut().selection = sel;
+                } else {
+                    let before = grid.byte_range.start.saturating_sub(1);
+                    let clamped = self.editor().buffer.clamp_to_char_boundary(before);
+                    self.editor_mut().move_to(clamped, false);
+                }
+            } else if loc.row + 1 < loc.row_count
+                && let Some(sel) = cell_selection(&grid, loc.row + 1, loc.col, false)
+            {
+                self.editor_mut().selection = sel;
+            } else {
+                let buf_len = self.editor().buffer.len_bytes();
+                let after = (grid.byte_range.end + 1).min(buf_len);
+                let clamped = self.editor().buffer.clamp_to_char_boundary(after);
+                self.editor_mut().move_to(clamped, false);
+            }
+            self.after_vertical_move(window, cx);
+            return;
+        }
+
         if let Some((target_byte, kept_x)) =
             self.layout_snapshot
                 .move_vertical_visual(head, delta_rows, self.preferred_visual_x)
@@ -836,6 +1186,16 @@ impl MarkWorkspace {
                 q.push_str(&text.replace('\n', " "));
                 self.editor_mut().set_find_query(&q);
                 cx.notify();
+                return;
+            }
+            if let Some((_, loc)) = self.active_wysiwyg_table() {
+                let sanitized = sanitize_table_cell_input(&text);
+                let r = self.editor().selection.range();
+                let s = r.start.clamp(loc.cell_range.start, loc.cell_range.end);
+                let e = r.end.clamp(loc.cell_range.start, loc.cell_range.end);
+                self.editor_mut()
+                    .replace_range_at(s..e, &sanitized, EditKind::Paste, Instant::now());
+                self.after_edit(window, cx);
                 return;
             }
             self.editor_mut().paste(&text);
@@ -1447,6 +1807,12 @@ impl MarkWorkspace {
             return;
         }
 
+        // 0b. Floating table toolbar buttons (+Row, −Row, +Col, −Col, Align, Format, Source, Delete).
+        if let Some(action) = self.layout_snapshot.table_action_at(event.position) {
+            self.handle_table_action(action, window, cx);
+            return;
+        }
+
         // 1. Ctrl+Click / Cmd+Click opens links (local Markdown tabs, in-doc sections, or OS handler).
         if (event.modifiers.control || event.modifiers.platform)
             && let Some(url) = self.layout_snapshot.link_at(event.position).map(str::to_string)
@@ -1488,6 +1854,7 @@ impl MarkWorkspace {
                     _ => self.editor_mut().move_to(offset, false),
                 }
             }
+            self.sync_table_source_mode();
             window.notify_text_selection_changed(&self.focus_handle);
             cx.notify();
         }
@@ -1708,7 +2075,9 @@ impl MarkWorkspace {
     ) {
         if !self.layout_snapshot.viewport_bounds.contains(&event.position) {
             self.last_mouse_position = None;
-            if self.hovered_link.take().is_some() {
+            let cleared_link = self.hovered_link.take().is_some();
+            let cleared_table = self.hovered_table_action.take().is_some();
+            if cleared_link || cleared_table {
                 cx.notify();
             }
         }
@@ -1760,6 +2129,16 @@ impl MarkWorkspace {
         }
 
         if self.update_hovered_link() {
+            needs_notify = true;
+        }
+
+        let next_table_action = if self.scrollbar_drag.is_none() && !self.is_selecting {
+            self.layout_snapshot.table_action_at(event.position)
+        } else {
+            None
+        };
+        if next_table_action != self.hovered_table_action {
+            self.hovered_table_action = next_table_action;
             needs_notify = true;
         }
 
@@ -1936,18 +2315,43 @@ impl EntityInputHandler for MarkWorkspace {
             return;
         }
 
+        let in_wysiwyg_table = self.active_wysiwyg_table().map(|(_, loc)| loc);
+        let effective_text = if in_wysiwyg_table.is_some() {
+            std::borrow::Cow::Owned(sanitize_table_cell_input(new_text))
+        } else {
+            std::borrow::Cow::Borrowed(new_text)
+        };
+
         let tab = self.tabs.active_mut();
         if let Some(r16) = range_utf16 {
-            let start = tab.editor.buffer.utf16_to_byte(r16.start);
-            let end = tab.editor.buffer.utf16_to_byte(r16.end);
+            let mut start = tab.editor.buffer.utf16_to_byte(r16.start);
+            let mut end = tab.editor.buffer.utf16_to_byte(r16.end);
+            if let Some(ref loc) = in_wysiwyg_table {
+                start = start.clamp(loc.cell_range.start, loc.cell_range.end);
+                end = end.clamp(loc.cell_range.start, loc.cell_range.end);
+            }
             tab.marked_range = None;
-            tab.editor
-                .replace_range_at(start..end, new_text, EditKind::InsertChar, Instant::now());
+            tab.editor.replace_range_at(
+                start..end,
+                &effective_text,
+                EditKind::InsertChar,
+                Instant::now(),
+            );
         } else if let Some(marked) = tab.marked_range.take() {
+            tab.editor.replace_range_at(
+                marked,
+                &effective_text,
+                EditKind::InsertChar,
+                Instant::now(),
+            );
+        } else if let Some(ref loc) = in_wysiwyg_table {
+            let r = tab.editor.selection.range();
+            let s = r.start.clamp(loc.cell_range.start, loc.cell_range.end);
+            let e = r.end.clamp(loc.cell_range.start, loc.cell_range.end);
             tab.editor
-                .replace_range_at(marked, new_text, EditKind::InsertChar, Instant::now());
+                .replace_range_at(s..e, &effective_text, EditKind::InsertChar, Instant::now());
         } else {
-            tab.editor.insert_text(new_text);
+            tab.editor.insert_text(&effective_text);
         }
         self.after_edit(window, cx);
     }
@@ -3106,7 +3510,9 @@ impl Render for MarkWorkspace {
                             .bg(theme.bg)
                             .cursor(if self.scrollbar_hovered || self.scrollbar_drag.is_some() {
                                 CursorStyle::Arrow
-                            } else if self.hovered_link.is_some() {
+                            } else if self.hovered_link.is_some()
+                                || self.hovered_table_action.is_some()
+                            {
                                 CursorStyle::PointingHand
                             } else {
                                 CursorStyle::IBeam
