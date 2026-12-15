@@ -81,7 +81,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 
 ## 5. Explicit Non-Goals (Keeping It Simple)
 
-To keep Mark focused and maintainable, the following are deliberately out of scope for v0.1:
+To keep Mark focused and maintainable, the following are deliberately out of scope:
 - Full IDE project explorer, git integration, or plugin scripting engine.
 - Real-time collaborative editing (CRDTs) or cloud sync.
 - Arbitrary HTML/CSS embedding or raw LaTeX document preambles (`\usepackage{...}`).
