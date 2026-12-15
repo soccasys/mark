@@ -21,6 +21,8 @@ Mark is structured into four strictly layered modules so that all core logic—t
       │  • projection.rs          │  │  • cache.rs                   │
       │    contextual syntax      │  │    Bounded LRU MathCache      │
       │    hiding & byte mapping  │  └───────────────────────────────┘
+      │  • links.rs               │
+      │    local .md & #section   │
       │  • highlight.rs           │
       │    syntect code colors    │
       └─────────────┬─────────────┘
@@ -86,7 +88,10 @@ To render inline LaTeX equations (`$e^{i\pi}+1=0$`) seamlessly inside GPUI's nat
 3. During `paint`, GPUI queries `WrappedLine::position_for_index` at the slot start/end and paints the crisp Typst `RenderImage` centered in that slot.
 4. Clicking anywhere on the painted equation maps via `display_to_buffer` directly into `$...$`, immediately revealing the LaTeX source for editing.
 
-### 3.4 Code Syntax Highlighting (`highlight.rs`)
+### 3.4 Link Resolution & Heading Anchors (`links.rs`)
+`resolve_link(raw_url, active_file, fallback_dir)` classifies Ctrl/Cmd-clicked (and Ctrl/Cmd-hovered) Markdown links into same-document anchors (`#section`), local Markdown files (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdx`, relative/absolute/`file://`, with optional `#section` fragments), missing local files, existing non-Markdown local files, and external URLs. Heading anchors are generated in `parse_markdown` using GitHub/GFM slug rules (stripping inline Markdown and trailing ATX hashes, deduplicating as `slug`, `slug-1`, `slug-2`) alongside explicit `{#custom-id}` heading attributes.
+
+### 3.5 Code Syntax Highlighting (`highlight.rs`)
 `SyntaxHighlighter::global()` lazily initializes `syntect`'s default syntax & theme sets (`InspiredGitHub` for Light mode, `base16-ocean.dark` for Dark mode) and produces byte-offset RGBA spans for each line inside a fenced code block.
 
 ---
@@ -148,7 +153,7 @@ Rather than constructing hundreds of nested GPUI text-input views (which complic
 - Monitors open file tabs for external disk changes via `cx.observe_window_activation(...)` (instant on Alt-Tab back) plus a 1.5s background timer calling `TabManager::poll_disk_changes()`. Clean tabs auto-reload via `EditorCore::reload_external()` (undoable + marked saved); dirty conflicts and deletions show an inline banner and a `!` indicator on the tab.
 - Implements `gpui::EntityInputHandler` for native typing, dead keys, and IME composition.
 - Binds all keyboard actions via `gpui::actions!` and `KeyBinding` using `cmd-*` on macOS and `ctrl-*` on Linux/Windows (`default_key_bindings()`).
-- Uses GPUI's built-in `cx.prompt_for_paths` and `cx.prompt_for_new_path` for native file dialogs.
+- Uses `rfd::AsyncFileDialog` (with `.set_directory(...)` starting in the active file's parent directory or launch CWD via `dialog_starting_dir`) for the native Open dialog, and GPUI's `cx.prompt_for_new_path` for native Save As / PDF export dialogs.
 - Embeds static **Open Sans** and **JetBrains Mono** TTFs in `assets/fonts/` via `include_bytes!` (`fonts.rs`), registered at startup with `cx.text_system().add_fonts(...)`.
 
 ---

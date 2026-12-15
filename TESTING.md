@@ -103,10 +103,21 @@ cargo test
 | `deleted_file_marks_dirty_and_shows_deleted_banner_without_losing_buffer` | External file deletion keeps buffer intact, marks tab dirty, flags `DeletedOnDisk`, and clears banner when re-saved. |
 | `self_save_and_identical_rewrite_produce_no_false_positives` | Mark's own saves and identical byte rewrites produce zero spurious external-change events. |
 
-### 2.8 Unit Tests & On-Demand Performance Benchmark
+### 2.8 Link Navigation & Heading Anchor Suite (`tests/link_navigation.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `gfm_slug_and_duplicate_heading_matching` | Verifies GFM heading slugs across numbered headings, inline Markdown (`**bold**`, `` `code` ``, `[links]`), Unicode/percent-decoding, duplicate suffixes (`-1`, `-2`), trailing ATX hashes, collapsed-hyphen fallback (`#a-b` → `## A & B`), and explicit `{#custom-id}` attributes. |
+| `resolves_local_markdown_anchors_file_uris_and_external_urls` | Verifies classification of `#anchors`, relative/parent/`file://` Markdown links with `%20` and fragments, missing local files (not passed to OS opener), non-Markdown local files, web/mailto URLs, and untitled fallback resolution. |
+| `cross_file_link_opens_or_switches_tab_without_losing_edits_and_finds_target_heading` | Verifies `other.md#section` opens or switches to an existing dirty tab without duplicating or discarding unsaved edits and resolves the target heading offset. |
+| `focused_link_projection_exposes_full_span_as_clickable` | Verifies unfocused links expose only their label as clickable while focused links expose the full revealed `[label](url)` span. |
+| `helpers_percent_decode_slug_and_hover_preview` | Verifies UTF-8 percent-decoding, slug generation, and hover preview labels. |
+
+### 2.9 Unit Tests & On-Demand Performance Benchmark
 
 - **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`):**
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.
+  - `dialog_starting_dir_prefers_active_file_parent_and_resolves_relative_paths` — verifies Open / Save As / PDF export starting-directory resolution for absolute paths, bare relative CLI filenames, nested relative paths, and untitled tabs.
   - `scrollbar_hidden_when_content_fits_viewport` & `scrollbar_geometry_and_drag_mapping_are_accurate` — verifies scrollbar visibility, thumb clamping, and drag-to-scroll mapping.
 - **Large-document profiler (`tests/perf_profile.rs`, `#[ignore]`):**
   - Run on demand against any Markdown file:
@@ -143,6 +154,7 @@ Run `cargo run` (opens `samples/welcome.md`) and verify:
 - [ ] **File I/O & Dirty State:** Editing appends `•` to filename and enables the `Save` button; `Ctrl+Z` back to original clears `•` and disables `Save`; `Ctrl+S` saves cleanly via native dialog.
 - [ ] **Mermaid Diagrams & PDF Export:** Clicking a ```` ```mermaid ```` diagram opens the live source + preview card; `PDF ▾` exports crisp vector PDFs with optional clickable Table of Contents (`[TOC]` or `Export PDF + TOC`).
 - [ ] **Multi-Tab, Drag-and-Drop & External Changes:** Dropping `.md` files opens tabs; closing a dirty tab prompts inline `Save / Discard / Cancel`; external disk edits auto-reload clean tabs (undoable via `Ctrl+Z`) and prompt on dirty conflicts.
+- [ ] **Smart Links & Native Open Directory:** `Ctrl+Click` on `#section` jumps to that heading; `Ctrl+Click` on a local `.md` link (or `other.md#section`) opens or switches to its tab without losing unsaved edits; broken local links/anchors show a colored status bar error; `Ctrl+O` opens in the active file's directory (or launch CWD for untitled tabs).
 - [ ] **Dead Keys / IME:** Typing accented characters (e.g., `é`, `à`, `ü`) works via system IME without corrupting offsets.
 
 ---

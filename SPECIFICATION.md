@@ -56,11 +56,11 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 - **FR-21:** Graceful, non-crashing inline error feedback when a user is mid-typing invalid LaTeX.
 
 ### 3.5 Workspace, Search & Visual Polish
-- **FR-22:** Native Open / Save / Save As dialogs and CLI file argument support (`mark path/to/file.md`).
+- **FR-22:** Native Open / Save / Save As dialogs (starting in the active document's directory, or launch working directory when untitled) and CLI file argument support (`mark path/to/file.md`).
 - **FR-23:** Toggleable Outline / Table-of-Contents sidebar displaying all document headings and jumping/scrolling directly to any clicked section.
 - **FR-24:** Incremental Find bar (`Ctrl+F`) with match highlighting, active match emphasis, and Next/Previous navigation.
 - **FR-25:** Light ("MarkText Paper") and Dark ("MarkText Graphite") themes, plus font zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0`).
-- **FR-26:** Subtle status bar displaying cursor line/column, word count, character count, zoom percentage, and save/action feedback.
+- **FR-26:** Subtle status bar displaying cursor line/column, word count, character count, zoom percentage, Ctrl-hover link target previews, and tone-colored save/error/action feedback.
 - **FR-27:** Native vector PDF export (`Ctrl+Shift+E`, `Ctrl+Alt+E` with TOC, toolbar `PDF ▾` menu, or `--export-pdf [--toc] [--toc-depth N] [--toc-pagebreak]` CLI) powered by `pulldown-cmark` + `mitex` + `typst-pdf`, embedding Open Sans, JetBrains Mono, New Computer Modern Math, tables, code blocks, footnotes, local images, and optional clickable Table of Contents (via in-document `[TOC]` marker or export-time option).
 - **FR-28:** Multi-document tabs (`TabManager`): edit multiple Markdown files simultaneously, each with independent buffer, cursor/selection, scroll position, parsed Outline, and full undo/redo history; smart open (multi-file picker & CLI, duplicate focus, pristine untitled reuse); one-click / middle-click / `Ctrl+W` close with unobtrusive inline **Save / Discard / Cancel** prompt for unsaved tabs.
 - **FR-29:** Pure-Rust Mermaid diagram support (` ```mermaid ` blocks, `Ctrl+Shift+G` / `Diagram` button): renders flowcharts, sequence, state, class, ER, pie, Gantt, mindmap, gitGraph, and more in Light and Dark themes with live editing preview and vector SVG embedding in exported PDFs.
