@@ -2609,9 +2609,15 @@ impl Render for MarkWorkspace {
                                     this.request_close_tab_by_id(tab_id, window, cx);
                                 }),
                             )
-                            .when(is_active, |d| {
-                                // Subtle accent indicator dot on active tab
-                                d.child(div().size(px(6.0)).rounded(px(3.0)).bg(theme.accent))
+                            .when(is_dirty && !has_ext_change, |d| {
+                                // Unsaved-changes indicator dot
+                                d.child(
+                                    div()
+                                        .size(px(6.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(3.0))
+                                        .bg(theme.accent),
+                                )
                             })
                             .child(
                                 div()
@@ -2637,14 +2643,6 @@ impl Render for MarkWorkspace {
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(theme.math_error)
                                         .child("!"),
-                                )
-                            })
-                            .when(is_dirty && !has_ext_change, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.accent)
-                                        .child("•"),
                                 )
                             })
                             .child(

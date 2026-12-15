@@ -35,7 +35,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 - **FR-7:** Unlimited transaction-based undo (`Ctrl+Z`) and redo (`Ctrl+Shift+Z` / `Ctrl+Y`).
 - **FR-8:** Intelligent edit coalescing: rapid contiguous character inserts (or repeated Backspaces) within a ~450ms window coalesce into natural word/chunk steps; coalescing breaks on whitespace, newlines, cursor movement, formatting actions, paste, and file save.
 - **FR-9:** Exact restoration of pre-edit and post-edit selections/caret positions on every undo and redo.
-- **FR-10:** Accurate dirty-state tracking: undoing back to the exact saved revision clears the unsaved indicator (`•`); undoing past it marks the document dirty again.
+- **FR-10:** Accurate dirty-state tracking: undoing back to the exact saved revision clears the unsaved indicator (accent dot on the tab and `•` in the window title); undoing past it marks the document dirty again.
 
 ### 3.3 Full Markdown (CommonMark + GFM) Support
 - **FR-11:** ATX Headings (`H1`–`H6`) with scaled typographic hierarchy and subtle rules under H1/H2, plus `Ctrl+1`–`Ctrl+6` / `Ctrl+0` shortcuts.
