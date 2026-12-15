@@ -55,6 +55,9 @@ cargo test
 | `projection_hides_syntax_when_unfocused_and_reveals_when_focused` | Verifies delimiters (`**`, `*`, `` ` ``, `[...](url)`) hide when cursor is outside the span, and reveal ONLY for the span touched by the cursor while sibling spans remain hidden. |
 | `projection_inline_math_slots_and_utf8_byte_mapping_invariants` | Verifies collapsed inline math reserves NBSP slots, focused inline math reveals `$...$`, and every `display_text` char boundary maps monotonically to a valid UTF-8 buffer char boundary across accented characters and emoji. |
 | `syntax_highlighter_highlights_rust_code` | Verifies `syntect` produces non-empty highlight spans for Rust code in both Light and Dark themes. |
+| `multiline_paragraphs_lists_and_blockquotes_reflow_soft_breaks_and_preserve_invariants` | Verifies multi-line paragraphs, indented list items, and blockquotes merge into reflowed blocks, fold soft `\n` breaks into single spaces, preserve cross-line bold/link spans, and uphold zero-gap & monotonic UTF-8 invariants. |
+| `hard_breaks_split_segments_and_contextually_reveal_backslash` | Verifies CommonMark `\\\n` and `  \n` hard breaks split visual segments, hide markers when unfocused, reveal `\` on focus, and do not treat escaped `\\` as a hard break. |
+| `list_item_continuation_after_display_math_stays_aligned_with_bullet` | Verifies indented paragraphs after `$$...$$` display math stay aligned with their enclosing top-level or nested list item (`VisualBlockKind::ListContinuation`), padded list markers (`*   `, `1.  `) hide extra spaces cleanly, and unindented text exits back to a regular paragraph. |
 
 ### 2.3 LaTeX / MiTeX + Typst Math Suite (`tests/math_rendering.rs`)
 
@@ -154,6 +157,7 @@ Run `cargo run` (opens `samples/welcome.md`) and verify:
 - [ ] **File I/O & Dirty State:** Editing appends `•` to filename and enables the `Save` button; `Ctrl+Z` back to original clears `•` and disables `Save`; `Ctrl+S` saves cleanly via native dialog.
 - [ ] **Mermaid Diagrams & PDF Export:** Clicking a ```` ```mermaid ```` diagram opens the live source + preview card; `PDF ▾` exports crisp vector PDFs with optional clickable Table of Contents (`[TOC]` or `Export PDF + TOC`).
 - [ ] **Multi-Tab, Drag-and-Drop & External Changes:** Dropping `.md` files opens tabs; closing a dirty tab prompts inline `Save / Discard / Cancel`; external disk edits auto-reload clean tabs (undoable via `Ctrl+Z`) and prompt on dirty conflicts.
+- [ ] **Reflowed Justified Prose & Visual Navigation:** Multi-line paragraphs, bullet/ordered/task items (including indented continuation text after `$$...$$` display math), and blockquotes reflow soft breaks into justified prose with left-aligned final/sparse lines; `Enter` starts a new paragraph (`\n\n`) in prose; `Shift+Enter` inserts `\\\n` hard breaks; `Up`/`Down`/`Home`/`End` follow visual wrapped rows accurately.
 - [ ] **Smart Links & Native Open Directory:** `Ctrl+Click` on `#section` jumps to that heading; `Ctrl+Click` on a local `.md` link (or `other.md#section`) opens or switches to its tab without losing unsaved edits; broken local links/anchors show a colored status bar error; `Ctrl+O` opens in the active file's directory (or launch CWD for untitled tabs).
 - [ ] **Dead Keys / IME:** Typing accented characters (e.g., `é`, `à`, `ü`) works via system IME without corrupting offsets.
 

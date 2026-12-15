@@ -85,6 +85,12 @@ pub enum VisualBlockKind {
         /// Byte offset of `[` inside `[ ]` / `[x]` for click-to-toggle.
         checkbox_byte: Option<usize>,
     },
+    /// Indented continuation paragraph belonging to an enclosing `ListItem`
+    /// (e.g. text appearing after a `$$...$$` display math block or blank line inside a bullet).
+    ListContinuation {
+        depth: usize,
+        prefix_len: usize,
+    },
     CodeBlock {
         lang: Option<String>,
         /// Line indices of the code body (excluding opening/closing fences).
@@ -428,10 +434,16 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
         math_by_start_line.insert(start_line, (end_line_excl, latex));
     }
 
+    // Track active enclosing list items as `(min_continuation_indent_cols, depth)` so indented
+    // paragraphs following display math, code blocks, or blank lines stay aligned with their bullet.
+    let mut list_stack: Vec<(usize, usize)> = Vec::new();
+
     let mut line_idx = 0;
     while line_idx < line_count {
         // 1. Fenced code block
         if let Some((end_line, lang)) = code_by_start_line.get(&line_idx) {
+            let (_, first_indent_cols) = leading_indent(&buffer.line_text(line_idx));
+            list_stack.retain(|&(min_cont, _)| first_indent_cols >= min_cont);
             let end_line = (*end_line).max(line_idx + 1).min(line_count);
             let start_byte = buffer.line_content_range(line_idx).start;
             let end_byte = buffer.line_content_range(end_line - 1).end;
@@ -473,6 +485,8 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
 
         // 2. Display math block (either from pulldown-cmark or explicit `$$` block lines)
         if let Some((end_line, latex)) = math_by_start_line.get(&line_idx) {
+            let (_, first_indent_cols) = leading_indent(&buffer.line_text(line_idx));
+            list_stack.retain(|&(min_cont, _)| first_indent_cols >= min_cont);
             let end_line = (*end_line).max(line_idx + 1).min(line_count);
             let start_byte = buffer.line_content_range(line_idx).start;
             let end_byte = buffer.line_content_range(end_line - 1).end;
@@ -508,6 +522,8 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
                 end_line += 1;
             }
             if found_close {
+                let (_, first_indent_cols) = leading_indent(&line_text);
+                list_stack.retain(|&(min_cont, _)| first_indent_cols >= min_cont);
                 let start_byte = line_range_bytes.start;
                 let end_byte = buffer.line_content_range(end_line - 1).end;
                 blocks.push(VisualBlock {
@@ -521,6 +537,8 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
                 continue;
             }
         } else if trimmed.starts_with("$$") && trimmed.ends_with("$$") && trimmed.len() > 4 {
+            let (_, first_indent_cols) = leading_indent(&line_text);
+            list_stack.retain(|&(min_cont, _)| first_indent_cols >= min_cont);
             let inner = trimmed[2..trimmed.len() - 2].trim().to_string();
             blocks.push(VisualBlock {
                 kind: VisualBlockKind::DisplayMath { latex: inner },
@@ -533,6 +551,8 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
 
         // 3. GFM Table
         if let Some((end_line, aligns, rows)) = table_by_start_line.get(&line_idx) {
+            let (_, first_indent_cols) = leading_indent(&line_text);
+            list_stack.retain(|&(min_cont, _)| first_indent_cols >= min_cont);
             let end_line = (*end_line).max(line_idx + 1).min(line_count);
             let start_byte = line_range_bytes.start;
             let end_byte = buffer.line_content_range(end_line - 1).end;
@@ -548,28 +568,124 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
             continue;
         }
 
-        // 4. Single-line block classification
-        let kind = classify_single_line(&line_text, line_range_bytes.start);
-        if let VisualBlockKind::Heading { level, prefix_len } = &kind {
-            let (title, custom_id) = extract_heading_title_and_custom_id(&line_text[*prefix_len..]);
-            let plain = heading_plain_text(&title);
-            let base_slug = gfm_slug(&plain);
-            let slug = slug_dedup.next_slug(&base_slug);
-            outline.push(OutlineItem {
-                level: *level,
-                title,
-                slug,
-                custom_id,
-                byte_offset: line_range_bytes.start,
-                line_idx,
-            });
+        // 4. Single-line and reflowable multi-line prose block classification
+        let mut kind = classify_single_line(&line_text, line_range_bytes.start);
+        match &mut kind {
+            VisualBlockKind::BlankLine => {
+                // Blank lines can separate paragraphs/math inside an active list item.
+            }
+            VisualBlockKind::ListItem { depth, .. } => {
+                let (_, indent_cols) = leading_indent(&line_text);
+                while list_stack
+                    .last()
+                    .is_some_and(|&(min_cont, _)| min_cont > indent_cols)
+                {
+                    list_stack.pop();
+                }
+                *depth = list_stack.len();
+                list_stack.push((indent_cols + 2, *depth));
+            }
+            VisualBlockKind::Paragraph => {
+                let (indent_bytes, indent_cols) = leading_indent(&line_text);
+                list_stack.retain(|&(min_cont, _)| indent_cols >= min_cont);
+                if let Some(&(_, cont_depth)) = list_stack.last() {
+                    kind = VisualBlockKind::ListContinuation {
+                        depth: cont_depth,
+                        prefix_len: indent_bytes,
+                    };
+                }
+            }
+            VisualBlockKind::Heading { level, prefix_len } => {
+                list_stack.clear();
+                let (title, custom_id) =
+                    extract_heading_title_and_custom_id(&line_text[*prefix_len..]);
+                let plain = heading_plain_text(&title);
+                let base_slug = gfm_slug(&plain);
+                let slug = slug_dedup.next_slug(&base_slug);
+                outline.push(OutlineItem {
+                    level: *level,
+                    title,
+                    slug,
+                    custom_id,
+                    byte_offset: line_range_bytes.start,
+                    line_idx,
+                });
+            }
+            _ => {
+                let (_, indent_cols) = leading_indent(&line_text);
+                list_stack.retain(|&(min_cont, _)| indent_cols >= min_cont);
+            }
         }
+
+        let starts_special_block = |li: usize| -> bool {
+            if code_by_start_line.contains_key(&li)
+                || math_by_start_line.contains_key(&li)
+                || table_by_start_line.contains_key(&li)
+            {
+                return true;
+            }
+            let r = buffer.line_content_range(li);
+            let t = buffer.slice(r);
+            let tr = t.trim();
+            tr == "$$" || (tr.starts_with("$$") && tr.ends_with("$$") && tr.len() > 4)
+        };
+
+        let mut end_line = line_idx + 1;
+        match &kind {
+            VisualBlockKind::Paragraph
+            | VisualBlockKind::ListItem { .. }
+            | VisualBlockKind::ListContinuation { .. } => {
+                while end_line < line_count && !starts_special_block(end_line) {
+                    let next_range = buffer.line_content_range(end_line);
+                    let next_text = buffer.slice(next_range.clone());
+                    if matches!(
+                        classify_single_line(&next_text, next_range.start),
+                        VisualBlockKind::Paragraph
+                    ) {
+                        end_line += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            VisualBlockKind::BlockQuote { depth, prefix_len } => {
+                let first_has_text = !line_text[*prefix_len..].trim().is_empty();
+                if first_has_text {
+                    while end_line < line_count && !starts_special_block(end_line) {
+                        let next_range = buffer.line_content_range(end_line);
+                        let next_text = buffer.slice(next_range.clone());
+                        match classify_single_line(&next_text, next_range.start) {
+                            VisualBlockKind::BlockQuote {
+                                depth: next_depth,
+                                prefix_len: next_prefix,
+                            } if next_depth == *depth
+                                && !next_text[next_prefix..].trim().is_empty()
+                                && matches!(
+                                    classify_single_line(&next_text[next_prefix..], 0),
+                                    VisualBlockKind::Paragraph
+                                ) =>
+                            {
+                                end_line += 1;
+                            }
+                            VisualBlockKind::Paragraph => {
+                                // CommonMark lazy continuation line inside a blockquote.
+                                end_line += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let end_byte = buffer.line_content_range(end_line - 1).end;
         blocks.push(VisualBlock {
             kind,
-            line_range: line_idx..line_idx + 1,
-            byte_range: line_range_bytes,
+            line_range: line_idx..end_line,
+            byte_range: line_range_bytes.start..end_byte,
         });
-        line_idx += 1;
+        line_idx = end_line;
     }
 
     let max_inline_len = inlines
@@ -583,6 +699,24 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
         inlines,
         outline,
         max_inline_len,
+    }
+}
+
+/// Returns the byte length of a leading blockquote marker (`> `, `> > `, etc.), or `0` if none.
+pub fn blockquote_prefix_len(line: &str) -> usize {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces <= 3 && line[leading_spaces..].starts_with('>') {
+        let mut idx = leading_spaces;
+        let bytes = line.as_bytes();
+        while idx < bytes.len() && bytes[idx] == b'>' {
+            idx += 1;
+            if idx < bytes.len() && bytes[idx] == b' ' {
+                idx += 1;
+            }
+        }
+        idx
+    } else {
+        0
     }
 }
 
@@ -647,27 +781,30 @@ fn classify_single_line(line: &str, line_start_byte: usize) -> VisualBlockKind {
     }
 
     // List item (unordered, task, or ordered)
-    let indent_bytes = line
-        .bytes()
-        .take_while(|&b| b == b' ' || b == b'\t')
-        .count();
-    let indent_cols: usize = line[..indent_bytes]
-        .chars()
-        .map(|c| if c == '\t' { 4 } else { 1 })
-        .sum();
+    let (indent_bytes, indent_cols) = leading_indent(line);
     let depth = indent_cols / 2;
     let rest = &line[indent_bytes..];
 
     for bullet in ["- ", "* ", "+ "] {
         if let Some(after_bullet) = rest.strip_prefix(bullet) {
+            let extra_ws_raw = after_bullet
+                .bytes()
+                .take_while(|&b| b == b' ' || b == b'\t')
+                .count();
+            let extra_ws = if extra_ws_raw < after_bullet.len() {
+                extra_ws_raw
+            } else {
+                0
+            };
+            let after_ws = &after_bullet[extra_ws..];
             for (box_str, checked) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
-                if after_bullet.starts_with(box_str) {
-                    let checkbox_byte = line_start_byte + indent_bytes + bullet.len();
+                if after_ws.starts_with(box_str) {
+                    let checkbox_byte = line_start_byte + indent_bytes + bullet.len() + extra_ws;
                     return VisualBlockKind::ListItem {
                         ordered: false,
                         number: None,
                         depth,
-                        prefix_len: indent_bytes + bullet.len() + box_str.len(),
+                        prefix_len: indent_bytes + bullet.len() + extra_ws + box_str.len(),
                         task: Some(checked),
                         checkbox_byte: Some(checkbox_byte),
                     };
@@ -677,7 +814,7 @@ fn classify_single_line(line: &str, line_start_byte: usize) -> VisualBlockKind {
                 ordered: false,
                 number: None,
                 depth,
-                prefix_len: indent_bytes + bullet.len(),
+                prefix_len: indent_bytes + bullet.len() + extra_ws,
                 task: None,
                 checkbox_byte: None,
             };
@@ -688,12 +825,22 @@ fn classify_single_line(line: &str, line_start_byte: usize) -> VisualBlockKind {
     if digits > 0 && digits <= 9 {
         let after_digits = &rest[digits..];
         if after_digits.starts_with(". ") || after_digits.starts_with(") ") {
+            let after_marker = &after_digits[2..];
+            let extra_ws_raw = after_marker
+                .bytes()
+                .take_while(|&b| b == b' ' || b == b'\t')
+                .count();
+            let extra_ws = if extra_ws_raw < after_marker.len() {
+                extra_ws_raw
+            } else {
+                0
+            };
             let number = rest[..digits].parse::<u64>().ok();
             return VisualBlockKind::ListItem {
                 ordered: true,
                 number,
                 depth,
-                prefix_len: indent_bytes + digits + 2,
+                prefix_len: indent_bytes + digits + 2 + extra_ws,
                 task: None,
                 checkbox_byte: None,
             };
@@ -706,6 +853,18 @@ fn classify_single_line(line: &str, line_start_byte: usize) -> VisualBlockKind {
     }
 
     VisualBlockKind::Paragraph
+}
+
+fn leading_indent(line: &str) -> (usize, usize) {
+    let bytes = line
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
+    let cols: usize = line[..bytes]
+        .chars()
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum();
+    (bytes, cols)
 }
 
 fn is_thematic_break(trimmed: &str) -> bool {

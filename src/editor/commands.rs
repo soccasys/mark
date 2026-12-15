@@ -298,23 +298,24 @@ impl EditorCore {
 
     /// MarkText-style smart Enter:
     /// - Continues bullet lists (`- `, `* `, `+ `), task lists (`- [ ] `),
-    ///   ordered lists (`1. ` -> `2. `), and blockquotes (`> `).
+    ///   ordered lists (`1. ` -> `2. `), and blockquotes (`> `), including from
+    ///   continuation lines of a multi-line list item.
     /// - Pressing Enter on an empty list/quote marker removes the marker to exit.
-    /// - Preserves leading indentation inside code blocks or indented text.
+    /// - Preserves leading indentation inside code blocks and inserts single `\n`
+    ///   inside math blocks, tables, headings, and blank lines.
+    /// - Inside reflowed prose paragraphs, inserts a paragraph break (`\n\n`).
     pub fn insert_newline_smart(&mut self) {
         let now = Instant::now();
-        if !self.selection.is_empty() {
-            let range = self.selection.range();
-            self.replace_range_at(range, "\n", EditKind::InsertWhitespace, now);
-            return;
-        }
-        let cursor = self.selection.head;
+        let range = self.selection.range();
+        let cursor = range.start;
         let line_idx = self.buffer.byte_to_line(cursor);
         let line_range = self.buffer.line_content_range(line_idx);
         let line_text = self.buffer.slice(line_range.clone());
         let cursor_col = cursor.saturating_sub(line_range.start);
 
-        if let Some(continuation) = compute_list_or_quote_continuation(&line_text, cursor_col) {
+        if range.is_empty()
+            && let Some(continuation) = compute_list_or_quote_continuation(&line_text, cursor_col)
+        {
             match continuation {
                 LineContinuation::ExitPrefix => {
                     self.replace_range_at(line_range, "", EditKind::Formatting, now);
@@ -335,11 +336,59 @@ impl EditorCore {
                 .take_while(|c| *c == ' ' || *c == '\t')
                 .collect();
             let insert = format!("\n{indent}");
-            self.replace_range_at(cursor..cursor, &insert, EditKind::InsertWhitespace, now);
+            self.replace_range_at(range, &insert, EditKind::InsertWhitespace, now);
             return;
         }
 
-        self.replace_range_at(cursor..cursor, "\n", EditKind::InsertWhitespace, now);
+        // Keep single newlines inside display math, tables, headings, blank lines, and markers.
+        if self.is_inside_display_math(line_idx) || is_non_paragraph_line(&line_text) {
+            self.replace_range_at(range, "\n", EditKind::InsertWhitespace, now);
+            return;
+        }
+
+        // Pressing Enter from a continuation line of a multi-line list item starts the next item.
+        if let Some((next_prefix, _)) = self.owning_list_continuation(line_idx) {
+            let insert = format!("\n{next_prefix}");
+            self.replace_range_at(range, &insert, EditKind::InsertWhitespace, now);
+            return;
+        }
+
+        // Inside a reflowed prose paragraph, Enter starts a new Markdown paragraph (`\n\n`).
+        self.replace_range_at(range, "\n\n", EditKind::InsertWhitespace, now);
+    }
+
+    /// Inserts a CommonMark backslash hard line break (`\\\n`) inside prose paragraphs,
+    /// list items (preserving continuation indent), and blockquotes (preserving `> ` prefix).
+    /// Falls back to a single `\n` inside code blocks, display math, tables, and blank lines.
+    pub fn insert_hard_break(&mut self) {
+        let now = Instant::now();
+        let range = self.selection.range();
+        let line_idx = self.buffer.byte_to_line(range.start);
+        let line_text = self.buffer.line_text(line_idx);
+
+        if self.is_inside_fenced_code(line_idx)
+            || self.is_inside_display_math(line_idx)
+            || is_non_paragraph_line(&line_text)
+        {
+            self.replace_range_at(range, "\n", EditKind::InsertWhitespace, now);
+            return;
+        }
+
+        if let Some(bq_prefix) = blockquote_hard_break_prefix(&line_text) {
+            let insert = format!("\\\n{bq_prefix}");
+            self.replace_range_at(range, &insert, EditKind::InsertWhitespace, now);
+            return;
+        }
+
+        if let Some(cont_indent) = list_item_continuation_indent(&line_text)
+            .or_else(|| self.owning_list_continuation(line_idx).map(|(_, ind)| ind))
+        {
+            let insert = format!("\\\n{cont_indent}");
+            self.replace_range_at(range, &insert, EditKind::InsertWhitespace, now);
+            return;
+        }
+
+        self.replace_range_at(range, "\\\n", EditKind::InsertWhitespace, now);
     }
 
     /// Tab indentation (indents list items by 2 spaces or inserts 2 spaces).
@@ -974,6 +1023,156 @@ impl EditorCore {
         }
         inside
     }
+
+    fn is_inside_display_math(&self, target_line: usize) -> bool {
+        let mut inside_code = false;
+        let mut fence_char = b'`';
+        let mut inside_math = false;
+        for i in 0..=target_line {
+            let text = self.buffer.line_text(i);
+            let trimmed = text.trim();
+            if !inside_code {
+                if trimmed.starts_with("```") {
+                    inside_code = true;
+                    fence_char = b'`';
+                    continue;
+                } else if trimmed.starts_with("~~~") {
+                    inside_code = true;
+                    fence_char = b'~';
+                    continue;
+                }
+            } else {
+                if (fence_char == b'`' && trimmed.starts_with("```"))
+                    || (fence_char == b'~' && trimmed.starts_with("~~~"))
+                {
+                    inside_code = false;
+                }
+                continue;
+            }
+            if trimmed == "$$" {
+                inside_math = !inside_math;
+            }
+        }
+        inside_math
+    }
+
+    /// If `line_idx` is a continuation line belonging to a preceding multi-line list item,
+    /// returns `(next_item_prefix, hard_break_continuation_indent)`.
+    fn owning_list_continuation(&self, line_idx: usize) -> Option<(String, String)> {
+        if line_idx == 0 {
+            return None;
+        }
+        let mut i = line_idx;
+        while i > 0 {
+            i -= 1;
+            let text = self.buffer.line_text(i);
+            if is_list_line(&text) {
+                let next_prefix = match compute_list_or_quote_continuation(&text, text.len()) {
+                    Some(LineContinuation::Continue(p)) => p,
+                    _ => return None,
+                };
+                let indent = list_item_continuation_indent(&text).unwrap_or_default();
+                return Some((next_prefix, indent));
+            }
+            if is_non_paragraph_line(&text) || blockquote_hard_break_prefix(&text).is_some() {
+                return None;
+            }
+        }
+        None
+    }
+}
+
+fn is_non_paragraph_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.starts_with("$$")
+        || trimmed.starts_with('|')
+        || trimmed.eq_ignore_ascii_case("[toc]")
+        || trimmed.eq_ignore_ascii_case("[[_toc_]]")
+    {
+        return true;
+    }
+    // ATX heading
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        let rest = &line[hashes..];
+        if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
+            return true;
+        }
+    }
+    // Footnote definition
+    if let Some(after_open) = line.strip_prefix("[^")
+        && after_open.contains("]:")
+    {
+        return true;
+    }
+    // Thematic break (`---`, `***`, `___`)
+    let mut marker: Option<char> = None;
+    let mut count = 0;
+    let mut is_hr = true;
+    for ch in trimmed.chars() {
+        if ch == ' ' || ch == '\t' {
+            continue;
+        }
+        if ch == '-' || ch == '*' || ch == '_' {
+            match marker {
+                None => {
+                    marker = Some(ch);
+                    count = 1;
+                }
+                Some(m) if m == ch => count += 1,
+                _ => {
+                    is_hr = false;
+                    break;
+                }
+            }
+        } else {
+            is_hr = false;
+            break;
+        }
+    }
+    if is_hr && count >= 3 {
+        return true;
+    }
+    // Standalone image line
+    if trimmed.starts_with("![") && trimmed.ends_with(')') && trimmed.contains("](") {
+        return true;
+    }
+    false
+}
+
+fn blockquote_hard_break_prefix(line: &str) -> Option<String> {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces <= 3 && line[leading_spaces..].starts_with('>') {
+        let mut idx = leading_spaces;
+        let bytes = line.as_bytes();
+        while idx < bytes.len() && bytes[idx] == b'>' {
+            idx += 1;
+            if idx < bytes.len() && bytes[idx] == b' ' {
+                idx += 1;
+            }
+        }
+        Some(line[..idx].to_string())
+    } else {
+        None
+    }
+}
+
+fn list_item_continuation_indent(line: &str) -> Option<String> {
+    let indent_len = line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+    let indent = &line[..indent_len];
+    let rest = &line[indent_len..];
+    for bullet in ["- ", "* ", "+ "] {
+        if rest.starts_with(bullet) {
+            return Some(format!("{indent}  "));
+        }
+    }
+    if let Some((_, marker_len)) = parse_ordered_prefix(rest) {
+        return Some(format!("{indent}{}", " ".repeat(marker_len)));
+    }
+    None
 }
 
 enum LineContinuation {

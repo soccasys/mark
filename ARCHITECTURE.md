@@ -72,14 +72,16 @@ Undo replays `edits` in reverse (`range.start..(range.start + new_text.len())` r
 
 A single pass over logical lines `0..buffer.line_count()` then partitions **every line in the buffer** into a contiguous `Vec<VisualBlock>` with zero gaps or overlaps. This guarantees that blank lines, half-typed fences, and incomplete math blocks remain cleanly navigable and editable at all times.
 
-### 3.2 Contextual Reveal & Coordinate Projection (`projection.rs`)
-For any editable line, `project_line(...)` builds a `ProjectedLine` given the active `Selection`:
+### 3.2 Contextual Reveal, Prose Reflow & Coordinate Projection (`projection.rs`)
+For single lines (`project_line`) and multi-line reflowed prose blocks (`project_prose_block`, covering `Paragraph`, `ListItem`, `ListContinuation`, and `BlockQuote`), the projector builds `ProjectedLine` segments given the active `Selection`:
 
+- **Soft-break reflow, list continuations & hard breaks:** Single `\n` breaks (and continuation indentation or `> ` prefixes) inside a prose block collapse into a single space while keeping exact raw bytes untouched in the buffer. `parse_markdown` maintains an enclosing list-item stack so indented continuation paragraphs following display math, code blocks, tables, or blank lines remain aligned with their enclosing bullet (`VisualBlockKind::ListContinuation`). CommonMark hard breaks (`\\\n` or `  \n`) split the block into separate visual segments, hiding the trailing `\` when unfocused and revealing it in `syntax_marker` style when touched by the cursor.
 - **Syntax hiding:** If `active_selection` does **not** touch an inline span's byte range (`sel.start > span.end || sel.end < span.start`), the span's delimiter bytes (`**`, `*`, `~~`, `` ` ``, `[`, `](url)`) are marked invisible and omitted from `display_text`.
 - **Contextual reveal:** If the cursor or selection touches or enters the span, its delimiters remain visible with `InlineStyle::syntax_marker = true` (styled in muted monospace).
 - **Bidirectional offset maps:** `ProjectedLine` builds two exact byte lookup tables:
-  - `display_to_buf: Vec<usize>` (`0..=display_text.len()`) — maps mouse clicks / `WrappedLine` indices back to valid UTF-8 buffer byte offsets.
-  - `buf_to_display: Vec<usize>` (`0..=buffer_range.len()`) — maps buffer caret, selection, and find-match offsets into visual `WrappedLine` coordinates.
+  - `display_to_buf: Vec<usize>` (`0..=display_text.len()`) — maps mouse clicks / `LaidOutLine` indices back to valid UTF-8 buffer byte offsets.
+  - `buf_to_display: Vec<usize>` (`0..=buffer_range.len()`) — maps buffer caret, selection, and find-match offsets into visual coordinates.
+- **Inter-word justification (`editor_element.rs`):** Non-final wrapped visual rows in paragraphs, list items, and blockquotes distribute horizontal slack evenly across inter-word prose spaces (keeping inline `code` spaces fixed, leaving final rows and pre-hard-break rows left-aligned, and falling back to left-aligned when gap stretch exceeds the river cap). `LaidOutLine` exposes unified justified coordinate methods shared by painting, caret/selection rendering, inline math placement, link hitboxes, mouse hit-testing, and visual-line `Up`/`Down`/`Home`/`End` navigation.
 
 ### 3.3 Inline Math Slot Reservation
 To render inline LaTeX equations (`$e^{i\pi}+1=0$`) seamlessly inside GPUI's native word-wrapped `WrappedLine` without breaking wrapping or selection:

@@ -10,8 +10,9 @@ pub use links::{
 };
 pub use parser::{
     InlineKind, InlineSpan, OutlineItem, ParsedDocument, TableAlignment, TableCell, TableRow,
-    VisualBlock, VisualBlockKind, parse_markdown,
+    VisualBlock, VisualBlockKind, blockquote_prefix_len, parse_markdown,
 };
 pub use projection::{
-    InlineMathSlot, InlineStyle, LinkSlot, ProjectedLine, StyleRun, project_line,
+    InlineMathSlot, InlineStyle, LinkSlot, ProjectedLine, ProseSourceLine, StyleRun,
+    hard_break_marker_len, project_line, project_prose_block,
 };

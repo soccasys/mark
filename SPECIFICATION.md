@@ -25,7 +25,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 
 ### 3.1 Document Editing & Navigation
 - **FR-1:** UTF-8 text editing with Unicode grapheme-aware cursor movement, Backspace, and Delete.
-- **FR-2:** Standard keyboard navigation: character, word (`Ctrl+Left/Right`), line (`Home/End`), vertical lines (`Up/Down`), document boundaries (`Ctrl+Home/End`), and page scrolling (`PageUp/PageDown`).
+- **FR-2:** Standard keyboard navigation: character, word (`Ctrl+Left/Right`), visual wrapped line boundaries (`Home/End`), visual wrapped vertical movement (`Up/Down` with preserved column X), document boundaries (`Ctrl+Home/End`), and page scrolling (`PageUp/PageDown`).
 - **FR-3:** Mouse interaction: click to place caret, drag to select, Shift+Click to extend selection, double-click to select word, triple-click to select line, and smooth scroll wheel.
 - **FR-4:** Native IME / dead-key composition support (for accented characters and non-Latin input) via GPUI's `EntityInputHandler`.
 - **FR-5:** Full clipboard support (`Copy`, `Cut`, `Paste`) operating on exact Markdown text.
@@ -40,7 +40,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 ### 3.3 Full Markdown (CommonMark + GFM) Support
 - **FR-11:** ATX Headings (`H1`–`H6`) with scaled typographic hierarchy and subtle rules under H1/H2, plus `Ctrl+1`–`Ctrl+6` / `Ctrl+0` shortcuts.
 - **FR-12:** Inline formatting with contextual syntax hiding/reveal: **bold**, *italic*, ***bold italic***, ~~strikethrough~~, `inline code`, [links](https://example.com) (`Ctrl+Click` / `Cmd+Click` opens local Markdown files in tabs or switches to an already-open tab, jumps to `#section` headings within the current or target document via GFM slugs / `{#custom-id}`, and opens external URLs/files via the OS default handler), and footnote references (`[^1]`).
-- **FR-13:** Blockquotes (`> `, including nested quotes) rendered with soft vertical accent bars and smart `Enter` continuation.
+- **FR-13:** Reflowed, inter-word justified prose layout for paragraphs, list items (bullet, ordered, task), and blockquotes: soft `\n` breaks fold into spaces (preserving exact raw bytes in the buffer), CommonMark hard breaks (`\\\n` via `Shift+Enter`, or `  \n`) split visual lines while hiding `\` when unfocused, `Enter` starts a new paragraph (`\n\n`) in prose or continues/exits lists and blockquotes, and a stretch cap prevents excessive gaps on sparse lines. Blockquotes (`> `, including nested quotes) render with soft vertical accent bars.
 - **FR-14:** Bullet lists (`-`, `*`, `+`), ordered lists (`1.`), and interactive GFM task lists (`- [ ]`, `- [x]`) with:
   - Hanging indents and nested depths (`Tab` / `Shift+Tab`).
   - Smart `Enter` (auto-continues markers, increments ordered numbers, exits list when pressing `Enter` on an empty item).

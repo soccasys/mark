@@ -33,6 +33,7 @@ actions!(
         DeleteWordBackward,
         DeleteWordForward,
         Enter,
+        InsertHardBreak,
         Tab,
         ShiftTab,
         Left,
@@ -141,6 +142,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-delete", DeleteWordForward, None),
         KeyBinding::new("alt-delete", DeleteWordForward, None),
         KeyBinding::new("enter", Enter, None),
+        KeyBinding::new("shift-enter", InsertHardBreak, None),
         KeyBinding::new("tab", Tab, None),
         KeyBinding::new("shift-tab", ShiftTab, None),
         KeyBinding::new("escape", Escape, None),
@@ -340,6 +342,8 @@ pub struct MarkWorkspace {
     /// Deferred target byte offset to scroll into view on the next `prepaint` (e.g. after
     /// opening or switching tabs via a `file.md#section` link).
     pub pending_jump_byte: Option<usize>,
+    /// Preserved horizontal X coordinate across consecutive visual `Up` / `Down` moves.
+    preferred_visual_x: Option<Pixels>,
     last_click_time: Option<Instant>,
     click_count: u8,
     pub layout_snapshot: LayoutSnapshot,
@@ -406,6 +410,7 @@ impl MarkWorkspace {
             last_mouse_position: None,
             link_modifier_held: false,
             pending_jump_byte: None,
+            preferred_visual_x: None,
             last_click_time: None,
             click_count: 0,
             layout_snapshot: LayoutSnapshot::default(),
@@ -523,12 +528,20 @@ impl MarkWorkspace {
         self.ensure_parsed();
         self.status_message = None;
         self.hovered_link = None;
+        self.preferred_visual_x = None;
         self.ensure_caret_visible();
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
 
     fn after_selection_move(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.preferred_visual_x = None;
+        self.ensure_caret_visible();
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn after_vertical_move(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.ensure_caret_visible();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -540,6 +553,7 @@ impl MarkWorkspace {
         self.scrollbar_drag = None;
         self.scrollbar_hovered = false;
         self.hovered_link = None;
+        self.preferred_visual_x = None;
         self.status_message = None;
         window.focus(&self.focus_handle, cx);
         window.notify_text_input_changed(&self.focus_handle);
@@ -615,6 +629,21 @@ impl MarkWorkspace {
         self.after_edit(window, cx);
     }
 
+    fn insert_hard_break(
+        &mut self,
+        _: &InsertHardBreak,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show_find_bar {
+            self.editor_mut().find_prev();
+            self.after_selection_move(window, cx);
+            return;
+        }
+        self.editor_mut().insert_hard_break();
+        self.after_edit(window, cx);
+    }
+
     fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_find_bar {
             return;
@@ -641,14 +670,52 @@ impl MarkWorkspace {
         self.after_selection_move(window, cx);
     }
 
-    fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_mut().move_up_logical(false);
+    fn move_vertical(
+        &mut self,
+        delta_rows: isize,
+        extend: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let head = self.editor().selection.head;
+        if let Some((target_byte, kept_x)) =
+            self.layout_snapshot
+                .move_vertical_visual(head, delta_rows, self.preferred_visual_x)
+        {
+            self.preferred_visual_x = Some(kept_x);
+            self.editor_mut().move_to(target_byte, extend);
+        } else if delta_rows < 0 {
+            self.editor_mut().move_up_logical(extend);
+        } else {
+            self.editor_mut().move_down_logical(extend);
+        }
+        self.after_vertical_move(window, cx);
+    }
+
+    fn move_visual_line_boundary(
+        &mut self,
+        to_end: bool,
+        extend: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let head = self.editor().selection.head;
+        if let Some(target_byte) = self.layout_snapshot.visual_line_boundary(head, to_end) {
+            self.editor_mut().move_to(target_byte, extend);
+        } else if to_end {
+            self.editor_mut().move_line_end(extend);
+        } else {
+            self.editor_mut().move_line_start(extend);
+        }
         self.after_selection_move(window, cx);
     }
 
+    fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(-1, false, window, cx);
+    }
+
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_mut().move_down_logical(false);
-        self.after_selection_move(window, cx);
+        self.move_vertical(1, false, window, cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -662,13 +729,11 @@ impl MarkWorkspace {
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_mut().move_up_logical(true);
-        self.after_selection_move(window, cx);
+        self.move_vertical(-1, true, window, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_mut().move_down_logical(true);
-        self.after_selection_move(window, cx);
+        self.move_vertical(1, true, window, cx);
     }
 
     fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -702,23 +767,19 @@ impl MarkWorkspace {
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_mut().move_line_start(false);
-        self.after_selection_move(window, cx);
+        self.move_visual_line_boundary(false, false, window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_mut().move_line_end(false);
-        self.after_selection_move(window, cx);
+        self.move_visual_line_boundary(true, false, window, cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_mut().move_line_start(true);
-        self.after_selection_move(window, cx);
+        self.move_visual_line_boundary(false, true, window, cx);
     }
 
     fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_mut().move_line_end(true);
-        self.after_selection_move(window, cx);
+        self.move_visual_line_boundary(true, true, window, cx);
     }
 
     fn doc_start(&mut self, _: &DocStart, window: &mut Window, cx: &mut Context<Self>) {
@@ -1417,6 +1478,7 @@ impl MarkWorkspace {
 
         if let Some(offset) = self.layout_snapshot.buffer_offset_for_point(event.position) {
             self.is_selecting = true;
+            self.preferred_visual_x = None;
             if event.modifiers.shift {
                 self.editor_mut().move_to(offset, true);
             } else {
@@ -2944,6 +3006,7 @@ impl Render for MarkWorkspace {
             .on_action(cx.listener(Self::delete_word_backward))
             .on_action(cx.listener(Self::delete_word_forward))
             .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::insert_hard_break))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::shift_tab))
             .on_action(cx.listener(Self::left))

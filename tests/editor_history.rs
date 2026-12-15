@@ -167,6 +167,40 @@ fn smart_enter_continues_and_exits_lists_and_quotes() {
     bq.move_doc_end(false);
     bq.insert_newline_smart();
     assert_eq!(bq.buffer.text(), "> Quote line\n> ");
+
+    // Reflowed paragraph Enter inserts a blank-line paragraph break (`\n\n`).
+    let mut para = EditorCore::from_str("Hello world");
+    para.move_doc_end(false);
+    para.insert_newline_smart();
+    assert_eq!(para.buffer.text(), "Hello world\n\n");
+    assert!(para.undo());
+    assert_eq!(para.buffer.text(), "Hello world");
+
+    // Enter on a continuation line of a multi-line bullet starts the next bullet item.
+    let mut multi_bullet = EditorCore::from_str("- First line\n  continuation");
+    multi_bullet.move_doc_end(false);
+    multi_bullet.insert_newline_smart();
+    assert_eq!(
+        multi_bullet.buffer.text(),
+        "- First line\n  continuation\n- "
+    );
+
+    // Shift+Enter inserts a CommonMark backslash hard break (`\\\n`) in paragraphs,
+    // list items (preserving continuation indent), and blockquotes (preserving `> `).
+    let mut hb_para = EditorCore::from_str("Line one");
+    hb_para.move_doc_end(false);
+    hb_para.insert_hard_break();
+    assert_eq!(hb_para.buffer.text(), "Line one\\\n");
+
+    let mut hb_bullet = EditorCore::from_str("- Item line");
+    hb_bullet.move_doc_end(false);
+    hb_bullet.insert_hard_break();
+    assert_eq!(hb_bullet.buffer.text(), "- Item line\\\n  ");
+
+    let mut hb_quote = EditorCore::from_str("> Quote line");
+    hb_quote.move_doc_end(false);
+    hb_quote.insert_hard_break();
+    assert_eq!(hb_quote.buffer.text(), "> Quote line\\\n> ");
 }
 
 #[test]

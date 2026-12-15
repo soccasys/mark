@@ -8,7 +8,7 @@ Designed to feel clean and typographically polished like MarkText—without Elec
 
 ## Highlights
 
-- **Source-Truth Live Preview (WYSIWYG):** Your `.md` file is always the exact plain-text source of truth. Formatting syntax (`**`, `*`, `## `, `` ` ``, `[label](url)`, `$...$`) hides smoothly when you are reading and reveals automatically when your cursor enters the span.
+- **Source-Truth Live Preview (WYSIWYG):** Your `.md` file is always the exact plain-text source of truth. Formatting syntax (`**`, `*`, `## `, `` ` ``, `[label](url)`, `$...$`) hides smoothly when you are reading and reveals automatically when your cursor enters the span. Multi-line paragraphs, list items (including continuations after display math or blank lines), and blockquotes reflow soft line breaks into inter-word justified prose while preserving exact raw newlines in the file.
 - **Full CommonMark + GFM Support:** Headings (H1–H6), bold/italic/strikethrough, inline code, syntax-highlighted fenced code blocks (`syntect`), blockquotes, nested bullet/ordered lists, interactive clickable task checkboxes (`- [ ]` / `- [x]`), GFM tables with column alignments and live preview, horizontal rules, footnotes, and local image previews.
 - **Pure-Rust LaTeX Math (`mitex` + `typst`):**
   - Inline math (`$e^{i\pi} + 1 = 0$`) renders crisply inside prose with New Computer Modern Math.
@@ -73,6 +73,7 @@ Use `Ctrl` on Linux/Windows and `Cmd` on macOS:
 | `Ctrl+1` … `Ctrl+6` / `Ctrl+0` | Heading Levels 1–6 / Paragraph |
 | `Ctrl+Shift+Q` | Toggle Blockquote |
 | `Ctrl+Shift+U` / `Ctrl+Shift+L` / `Ctrl+Shift+C` | Bullet / Ordered / Task List |
+| `Enter` / `Shift+Enter` | New paragraph (`\n\n`) or continue list/quote / CommonMark hard line break (`\\\n`) |
 | `Tab` / `Shift+Tab` | Indent / Outdent |
 | `Ctrl+F` / `F3` / `Shift+F3` / `Esc` | Find / Next / Previous / Close Find |
 | `Ctrl+\` | Toggle Outline Sidebar |
