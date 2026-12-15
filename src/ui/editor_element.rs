@@ -799,6 +799,310 @@ impl Element for MarkdownEditorElement {
                 let block_start_y = cursor_y;
 
                 match &block.kind {
+                    VisualBlockKind::FrontMatter { entries } => {
+                        cursor_y += 4.0;
+                        if block_focused {
+                            // Expanded: clickable collapse header + syntax-colored editable YAML source card.
+                            let card_start_y = cursor_y;
+                            let pad_x = 14.0;
+                            let header_h = 26.0;
+                            let inner_w = (content_width - pad_x * 2.0).max(120.0);
+                            let header_sy = viewport_top + cursor_y - scroll_y;
+                            cursor_y += header_h + 7.0;
+
+                            let mut src_lines = Vec::new();
+                            for li in block.line_range.clone() {
+                                let line_range = buffer.line_content_range(li);
+                                let line_text = buffer.slice(line_range.clone());
+                                let is_delim = li == block.line_range.start
+                                    || li + 1 == block.line_range.end;
+                                let proj = project_line(
+                                    &line_text,
+                                    line_range.start,
+                                    0,
+                                    false,
+                                    false,
+                                    &[],
+                                    sel_range.clone(),
+                                    |_| None,
+                                );
+                                let runs = build_yaml_line_runs(
+                                    &proj.display_text,
+                                    is_delim,
+                                    &theme,
+                                );
+                                let shaped_text = if proj.display_text.is_empty() {
+                                    " ".to_string()
+                                } else {
+                                    proj.display_text.clone()
+                                };
+                                let wrapped = shape_single_line(
+                                    window,
+                                    &shaped_text,
+                                    code_size,
+                                    &runs,
+                                    inner_w,
+                                );
+                                let h: f32 = wrapped.size(px(code_line_height)).height.into();
+                                let sy = viewport_top + cursor_y - scroll_y;
+                                let lb = Bounds::new(
+                                    point(px(content_left + pad_x), px(sy)),
+                                    size(px(inner_w), px(h)),
+                                );
+                                src_lines.push((lb, wrapped, proj));
+                                cursor_y += h;
+                            }
+                            cursor_y += 10.0;
+                            let card_h = cursor_y - card_start_y;
+                            let card_sy = viewport_top + card_start_y - scroll_y;
+                            if card_sy + card_h >= viewport_top - 60.0
+                                && card_sy <= viewport_bottom + 60.0
+                            {
+                                background_items.push(PaintItem::Quad(quad(
+                                    Bounds::new(
+                                        point(px(content_left), px(card_sy)),
+                                        size(px(content_width), px(card_h)),
+                                    ),
+                                    Corners::all(px(8.0)),
+                                    theme.surface,
+                                    Edges::all(px(1.0)),
+                                    theme.accent.opacity(0.45),
+                                    BorderStyle::Solid,
+                                )));
+                                background_items.push(PaintItem::Quad(fill(
+                                    Bounds::new(
+                                        point(px(content_left + 1.0), px(header_sy + header_h)),
+                                        size(px(content_width - 2.0), px(1.0)),
+                                    ),
+                                    theme.border,
+                                )));
+
+                                let left_lbl = "▾  Metadata";
+                                let left_run = vec![make_text_run(
+                                    left_lbl.len(),
+                                    PROSE_FONT,
+                                    FontWeight::SEMIBOLD,
+                                    FontStyle::Normal,
+                                    theme.muted,
+                                    None,
+                                    None,
+                                    None,
+                                )];
+                                let left_line = shape_single_line(
+                                    window,
+                                    left_lbl,
+                                    11.5,
+                                    &left_run,
+                                    160.0,
+                                );
+                                text_items.push(PaintItem::Line {
+                                    origin: point(px(content_left + pad_x), px(header_sy + 4.0)),
+                                    line_height: px(18.0),
+                                    align: TextAlign::Left,
+                                    bounds: None,
+                                    wrapped: left_line,
+                                });
+
+                                let right_lbl = "Collapse";
+                                let right_run = vec![make_text_run(
+                                    right_lbl.len(),
+                                    PROSE_FONT,
+                                    FontWeight::NORMAL,
+                                    FontStyle::Normal,
+                                    theme.syntax_marker,
+                                    None,
+                                    None,
+                                    None,
+                                )];
+                                let right_line = shape_single_line(
+                                    window,
+                                    right_lbl,
+                                    11.0,
+                                    &right_run,
+                                    100.0,
+                                );
+                                let rw: f32 = right_line.width().into();
+                                text_items.push(PaintItem::Line {
+                                    origin: point(
+                                        px(content_left + content_width - pad_x - rw),
+                                        px(header_sy + 4.0),
+                                    ),
+                                    line_height: px(18.0),
+                                    align: TextAlign::Left,
+                                    bounds: None,
+                                    wrapped: right_line,
+                                });
+                            }
+
+                            // Clicking the expanded header collapses the capsule by moving the caret
+                            // to the first character after the front-matter block.
+                            let mut after_fm_byte = (block.byte_range.end + 1).min(buffer.len_bytes());
+                            while after_fm_byte < buffer.len_bytes()
+                                && buffer.slice(after_fm_byte..(after_fm_byte + 1)) == "\n"
+                            {
+                                after_fm_byte += 1;
+                            }
+                            snapshot.hit_regions.push(HitRegion::FocusRange {
+                                bounds: Bounds::new(
+                                    point(px(content_left), px(header_sy)),
+                                    size(px(content_width), px(header_h)),
+                                ),
+                                target_byte: after_fm_byte,
+                            });
+
+                            for (lb, wrapped, proj) in src_lines {
+                                let laid_out = LaidOutLine::plain(
+                                    lb,
+                                    px(code_line_height),
+                                    wrapped.clone(),
+                                    proj,
+                                    Vec::new(),
+                                    TextAlign::Left,
+                                );
+                                paint_line_selection_and_caret(
+                                    &laid_out,
+                                    selection,
+                                    is_focused,
+                                    &find_matches,
+                                    active_match,
+                                    marked_range.as_ref(),
+                                    &theme,
+                                    &mut background_items,
+                                    &mut overlay_items,
+                                    &mut snapshot.caret_bounds,
+                                );
+                                text_items.push(PaintItem::Line {
+                                    origin: lb.origin,
+                                    line_height: px(code_line_height),
+                                    align: TextAlign::Left,
+                                    bounds: Some(lb),
+                                    wrapped,
+                                });
+                                snapshot.lines.push(laid_out);
+                            }
+                        } else {
+                            // Default collapsed 1-line metadata capsule (unobtrusive, click to expand).
+                            let capsule_h = 30.0;
+                            let pad_x = 12.0;
+                            let sy = viewport_top + cursor_y - scroll_y;
+                            let capsule_bounds = Bounds::new(
+                                point(px(content_left), px(sy)),
+                                size(px(content_width), px(capsule_h)),
+                            );
+
+                            if sy + capsule_h >= viewport_top - 60.0
+                                && sy <= viewport_bottom + 60.0
+                            {
+                                background_items.push(PaintItem::Quad(quad(
+                                    capsule_bounds,
+                                    Corners::all(px(6.0)),
+                                    theme.surface,
+                                    Edges::all(px(1.0)),
+                                    theme.border,
+                                    BorderStyle::Solid,
+                                )));
+
+                                let badge = "▸  Metadata";
+                                let badge_run = vec![make_text_run(
+                                    badge.len(),
+                                    PROSE_FONT,
+                                    FontWeight::SEMIBOLD,
+                                    FontStyle::Normal,
+                                    theme.muted,
+                                    None,
+                                    None,
+                                    None,
+                                )];
+                                let badge_shaped = window.text_system().shape_line(
+                                    SharedString::from(badge),
+                                    px(11.5),
+                                    &badge_run,
+                                    None,
+                                );
+                                let badge_w: f32 = badge_shaped.width.into();
+                                text_items.push(PaintItem::ShapedSegment {
+                                    origin: point(px(content_left + pad_x), px(sy + 6.0)),
+                                    line_height: px(18.0),
+                                    shaped: Arc::new(badge_shaped),
+                                });
+
+                                let count_label = match entries.len() {
+                                    0 => "Empty".to_string(),
+                                    1 => "1 field".to_string(),
+                                    n => format!("{n} fields"),
+                                };
+                                let count_run = vec![make_text_run(
+                                    count_label.len(),
+                                    PROSE_FONT,
+                                    FontWeight::NORMAL,
+                                    FontStyle::Normal,
+                                    theme.syntax_marker,
+                                    None,
+                                    None,
+                                    None,
+                                )];
+                                let count_shaped = window.text_system().shape_line(
+                                    SharedString::from(count_label),
+                                    px(11.0),
+                                    &count_run,
+                                    None,
+                                );
+                                let count_w: f32 = count_shaped.width.into();
+                                text_items.push(PaintItem::ShapedSegment {
+                                    origin: point(
+                                        px(content_left + content_width - pad_x - count_w),
+                                        px(sy + 6.0),
+                                    ),
+                                    line_height: px(18.0),
+                                    shaped: Arc::new(count_shaped),
+                                });
+
+                                let summary = front_matter_capsule_summary(entries);
+                                if !summary.is_empty() {
+                                    let sum_x = content_left + pad_x + badge_w + 10.0;
+                                    let sum_max_w = (content_left + content_width - pad_x - count_w - 12.0 - sum_x).max(0.0);
+                                    if sum_max_w > 40.0 {
+                                        let prefix = format!("·  {summary}");
+                                        let truncated = truncate_for_single_line(&prefix, (sum_max_w / 6.2) as usize);
+                                        let sum_run = vec![make_text_run(
+                                            truncated.len(),
+                                            PROSE_FONT,
+                                            FontWeight::NORMAL,
+                                            FontStyle::Normal,
+                                            theme.muted,
+                                            None,
+                                            None,
+                                            None,
+                                        )];
+                                        let sum_shaped = window.text_system().shape_line(
+                                            SharedString::from(truncated),
+                                            px(11.5),
+                                            &sum_run,
+                                            None,
+                                        );
+                                        text_items.push(PaintItem::ShapedSegment {
+                                            origin: point(px(sum_x), px(sy + 6.0)),
+                                            line_height: px(18.0),
+                                            shaped: Arc::new(sum_shaped),
+                                        });
+                                    }
+                                }
+                            }
+
+                            let target_byte = if block.line_range.len() >= 2 {
+                                buffer.line_content_range(block.line_range.start + 1).start
+                            } else {
+                                block.byte_range.start
+                            };
+                            snapshot.hit_regions.push(HitRegion::FocusRange {
+                                bounds: capsule_bounds,
+                                target_byte,
+                            });
+                            cursor_y += capsule_h;
+                        }
+                        cursor_y += 10.0;
+                    }
+
                     VisualBlockKind::BlankLine => {
                         let line_idx = block.line_range.start;
                         let line_range = buffer.line_content_range(line_idx);
@@ -3998,6 +4302,121 @@ fn paint_diagram_preview(
     }
 }
 
+fn front_matter_capsule_summary(entries: &[crate::markdown::FrontMatterEntry]) -> String {
+    let find_key = |needle: &str| {
+        entries
+            .iter()
+            .find(|e| e.key.eq_ignore_ascii_case(needle))
+            .map(|e| e.value.as_str())
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(t) = find_key("title") {
+        parts.push(t);
+    }
+    if let Some(v) = find_key("version") {
+        parts.push(v);
+    } else if let Some(a) = find_key("author") {
+        parts.push(a);
+    }
+    if parts.is_empty()
+        && let Some(first) = entries.first()
+    {
+        return format!("{}: {}", first.key, first.value);
+    }
+    parts.join("  ·  ")
+}
+
+fn truncate_for_single_line(s: &str, max_chars: usize) -> String {
+    let limit = max_chars.max(6);
+    if s.chars().count() <= limit {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn build_yaml_line_runs(text: &str, is_delim: bool, theme: &Theme) -> Vec<TextRun> {
+    if text.is_empty() {
+        return vec![make_text_run(
+            1,
+            MONO_FONT,
+            FontWeight::NORMAL,
+            FontStyle::Normal,
+            theme.code_text,
+            None,
+            None,
+            None,
+        )];
+    }
+    if is_delim {
+        return vec![make_text_run(
+            text.len(),
+            MONO_FONT,
+            FontWeight::NORMAL,
+            FontStyle::Normal,
+            theme.syntax_marker,
+            None,
+            None,
+            None,
+        )];
+    }
+    if text.trim_start().starts_with('#') {
+        return vec![make_text_run(
+            text.len(),
+            MONO_FONT,
+            FontWeight::NORMAL,
+            FontStyle::Italic,
+            theme.muted,
+            None,
+            None,
+            None,
+        )];
+    }
+    if let Some(colon) = text.find(':')
+        && !text[..colon].trim().is_empty()
+        && text[..colon]
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        let key_len = colon + 1;
+        let mut runs = vec![make_text_run(
+            key_len,
+            MONO_FONT,
+            FontWeight::SEMIBOLD,
+            FontStyle::Normal,
+            theme.accent,
+            None,
+            None,
+            None,
+        )];
+        if key_len < text.len() {
+            runs.push(make_text_run(
+                text.len() - key_len,
+                MONO_FONT,
+                FontWeight::NORMAL,
+                FontStyle::Normal,
+                theme.code_text,
+                None,
+                None,
+                None,
+            ));
+        }
+        return runs;
+    }
+    vec![make_text_run(
+        text.len(),
+        MONO_FONT,
+        FontWeight::NORMAL,
+        FontStyle::Normal,
+        theme.code_text,
+        None,
+        None,
+        None,
+    )]
+}
+
 fn build_mono_highlight_runs(
     text: &str,
     base_color: Hsla,
@@ -4377,6 +4796,7 @@ fn estimate_block_height(
     let chars_per_line = (content_width / avg_char_w).max(20.0);
 
     match &block.kind {
+        VisualBlockKind::FrontMatter { .. } => 44.0,
         VisualBlockKind::BlankLine => body_line_height * 0.85,
         VisualBlockKind::ThematicBreak => body_line_height + 20.0,
         VisualBlockKind::TableOfContents => 160.0,

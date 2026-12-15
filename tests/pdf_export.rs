@@ -110,7 +110,9 @@ All tests pass.
 "#;
     let (typst_src, _) = markdown_to_typst(with_marker, &PdfExportOptions::default());
     assert!(typst_src.contains("#std.outline("));
-    assert!(typst_src.contains("#heading(level: 1, outlined: false)[Technical Specification]"));
+    assert!(
+        typst_src.contains("#heading(level: 1, outlined: false, numbering: none)[Technical Specification]")
+    );
 
     let pdf_marker = export_markdown_to_pdf(with_marker, &PdfExportOptions::default())
         .expect("PDF with explicit [TOC] should compile cleanly");

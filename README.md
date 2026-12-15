@@ -17,7 +17,7 @@ Designed to feel clean and typographically polished like MarkText—without Elec
 - **Full Transaction-Based Undo/Redo:** Time-window coalesced typing/backspacing, exact cursor and selection restoration, and revision-accurate dirty-state tracking across every edit (including checkbox toggles, formatting shortcuts, find/replace, and math edits).
 - **Pure-Rust Mermaid Diagrams (`mermaid-rs-renderer` + `resvg`):** Fenced ```` ```mermaid ```` blocks (flowcharts, sequence, state, class, ER, Gantt, pie, mindmap, gitGraph, and more) render natively at HiDPI resolution in both Light and Dark themes, open a live source + preview card when focused, and embed as crisp vector SVGs when exporting to PDF.
 - **Smart Link Navigation (`Ctrl+Click` / `Cmd+Click`):** Open local Markdown links directly inside Mark tabs (or switch to an already-open tab without losing edits), jump to `#section` headings within the active or target document (`file.md#section`) via GFM slugs and `{#custom-id}` attributes, preview targets on Ctrl-hover, and fall back cleanly to the OS handler for web URLs and non-Markdown files.
-- **Native Vector PDF Export (`typst-pdf`):** Export any Markdown + LaTeX + Mermaid document directly to a crisp, searchable, tagged A4 PDF using the exact same bundled Open Sans, JetBrains Mono, and New Computer Modern Math fonts—with optional clickable Table of Contents via `[TOC]`, the `PDF ▾` menu (`Ctrl+Shift+E` / `Ctrl+Alt+E`), or headless CLI (`mark --export-pdf [--toc]`).
+- **Native Vector PDF Export (`typst-pdf`) + YAML Front-Matter:** Export any Markdown + LaTeX + Mermaid document directly to a crisp, searchable, tagged PDF using the exact same bundled Open Sans, JetBrains Mono, and New Computer Modern Math fonts—with optional YAML front-matter (`--- ... ---`) for running headers/footers, page numbers, cover/title blocks, section numbering, paper size, margins, font size, and Table of Contents (`Insert Front-Matter` or `Insert [TOC]` in the `PDF ▾` menu, `Ctrl+Shift+E` / `Ctrl+Alt+E`, or headless CLI `mark --export-pdf [--toc]`).
 - **Drag-and-Drop Files & Images:** Drop one or more `.md` / `.txt` files anywhere onto the Mark window to open them in tabs (or drop local `.png`/`.jpg`/`.gif`/`.webp` images to insert `![alt](path)` at the cursor).
 - **External Disk-Change Monitoring:** Automatically reloads clean tabs when modified externally (preserving scroll and recording an undoable transaction as a safety net), shows an inline **Reload from Disk / Keep Mine** conflict banner when a dirty tab changes on disk, and keeps deleted files safely in memory with a **Save / Dismiss** banner.
 - **MarkText-Inspired Typography, Tabs & Smooth Scrolling:** Bundled **Open Sans** and **JetBrains Mono**, centered reading measure (`780px`), Light ("Paper") and Dark ("Graphite") themes, multi-document tabs with safe unsaved-close prompts, viewport-virtualized scrolling with an interactive vertical scrollbar, zoom controls, and a scrollable Outline sidebar toggled right from the top-left of the editor viewport.
@@ -84,6 +84,46 @@ Use `Ctrl` on Linux/Windows and `Cmd` on macOS:
 | `Ctrl+Shift+D` | Toggle Light / Dark Theme |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` | Zoom In / Zoom Out / Reset Zoom |
 | `Ctrl+Click` | Open local Markdown in tab, jump to `#section`, or open external link |
+
+## YAML Front-Matter (PDF & Print Layout)
+
+Mark supports optional YAML front-matter (`---` … `---` at line 1 of a document) to configure print-worthy PDF output. In the editor, front-matter collapses to an unobtrusive single-line **Metadata** capsule by default (with the cursor placed at the first character of the document body on open) and expands into syntax-colored editable YAML on click—with a **Collapse** header bar or clicking back into the body to fold it again. You can insert a starter template anytime from **`PDF ▾` → `Insert Front-Matter`**.
+
+```yaml
+---
+title: Flight Dynamics Architecture
+subtitle: Real-Time Aerodynamics & Control Reference
+author: Socca Systems
+version: v2.0
+date: 2026-12-15
+footer: Socca Systems — Technical Reference
+paper: a4
+margin: 2.2cm
+font_size: 10.5pt
+number_sections: true
+toc: true
+title_page: true
+---
+```
+
+All keys are optional and accept either `snake_case` or `kebab-case` (unknown keys such as `tags:` or `draft:` are preserved in the metadata card and ignored on export; invalid values for known keys are flagged as warnings by `mark --check`):
+
+| Key | Example / Values | Behavior |
+| :--- | :--- | :--- |
+| `title`, `subtitle`, `author`, `date`, `version` | strings | Sets PDF metadata (`title`, `author`), populates the title block / cover page, and supplies default running header text. |
+| `header` | `"My Header"` / `false` | Left running header (suppressed on page 1). Defaults to `title` when set; set `false` or `none` to disable. |
+| `header_right` | `"Draft"` / `false` | Right running header (suppressed on page 1). Defaults to `version` or `date` when a header is active. |
+| `footer` | `"Confidential"` | Left running footer text (adds a subtle hairline rule and right-aligns page numbers). |
+| `page_numbers` | `true` / `false` | Show or hide page numbering (default `true`; hidden on page 1 when `title_page: true`). |
+| `page_number_format` | `"1 / 1"`, `"Page 1 of 1"` | Typst numbering pattern for page counters (default `"1 / 1"`). |
+| `title_block` | `true` / `false` | Render a styled top-of-page title header from front-matter. Defaults to `true` when `title` is set and the body has no leading `# H1` (avoiding duplicate titles). |
+| `title_page` | `true` / `false` | Render a dedicated cover page (with accent bar, subtitle, metadata, and page break) before the TOC/body. |
+| `paper` | `a4`, `us-letter`, `a5`, `a3`, `us-legal` | Page size (default `a4`; `letter` / `legal` aliases accepted). |
+| `margin` | `2.2cm`, `25mm`, `1in`, `60pt` | Page margin on all sides (default `2.2cm`). |
+| `font_size` | `10.5pt` (`7`–`24`) | Base body font size (default `10.5pt`). |
+| `justify` | `true` / `false` | Justify body paragraphs in the exported PDF (default `true`; headings and table cells stay left-aligned). |
+| `number_sections` | `true` / `false` | Hierarchical `1`, `1.1`, `1.1.1` section numbering (leaves a single leading document `# H1` title unnumbered). |
+| `toc`, `toc_depth`, `toc_page_break` | `true`/`false`, `1`–`6` | Enable clickable Table of Contents, heading depth (default `3`), and optional page break after TOC. Explicit CLI flags override front-matter. |
 
 ## Documentation
 

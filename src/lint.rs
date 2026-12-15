@@ -32,6 +32,7 @@ pub enum LintCategory {
     InlineMath,
     DisplayMath,
     Mermaid,
+    FrontMatter,
     Link,
     Anchor,
     Image,
@@ -43,6 +44,7 @@ impl LintCategory {
             Self::InlineMath => "inline-math",
             Self::DisplayMath => "display-math",
             Self::Mermaid => "mermaid",
+            Self::FrontMatter => "front-matter",
             Self::Link => "link",
             Self::Anchor => "anchor",
             Self::Image => "image",
@@ -239,6 +241,23 @@ fn lint_markdown_str_with_cache(
         .or_else(|| cwd.clone());
 
     let mut diagnostics = Vec::new();
+
+    // 0. Report any validation warnings for known Mark front-matter keys.
+    if let Some(ref fm) = parsed.front_matter {
+        for warn in &fm.warnings {
+            let line_0 = warn.line_idx.min(buffer.line_count().saturating_sub(1));
+            diagnostics.push(LintDiagnostic {
+                file: file_path.to_path_buf(),
+                line: line_0 + 1,
+                col: 1,
+                severity: LintSeverity::Warning,
+                category: LintCategory::FrontMatter,
+                message: warn.message.clone(),
+                source: buffer.line_text(line_0),
+                highlight_span: None,
+            });
+        }
+    }
 
     // 1. Validate Display Math and Mermaid blocks.
     for block in &parsed.blocks {

@@ -1,8 +1,14 @@
+pub mod frontmatter;
 pub mod highlight;
 pub mod links;
 pub mod parser;
 pub mod projection;
 pub mod table;
+
+pub use frontmatter::{
+    FrontMatter, FrontMatterEntry, FrontMatterWarning, default_front_matter_template,
+    parse_front_matter,
+};
 
 pub use highlight::{HighlightSpan, SyntaxHighlighter};
 pub use links::{

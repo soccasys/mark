@@ -1,8 +1,22 @@
+---
+title: Mark — Clean Markdown & LaTeX Writing
+subtitle: GPU-Accelerated WYSIWYG Editor & Pure-Rust PDF Exporter
+author: Socca Systems
+version: v0.2.0
+footer: Created with Mark
+paper: a4
+margin: 2.2cm
+font_size: 10.5pt
+# number_sections: true
+# toc: true
+# title_page: true
+---
+
 # Mark — Clean Markdown & LaTeX Writing
 
 Welcome to **Mark**, a minimalist, GPU-accelerated WYSIWYG Markdown editor built in Rust with *GPUI*, `pulldown-cmark`, and pure-Rust LaTeX typesetting via **MiTeX + Typst**.
 
-Move your cursor into any formatted span, equation, or table to reveal and edit its raw Markdown source—then move away to see it render cleanly.
+Move your cursor into the metadata card above, or any formatted span, equation, diagram, or table cell below to edit live—then move away to see it render cleanly.
 
 ---
 

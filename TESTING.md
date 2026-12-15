@@ -135,7 +135,17 @@ cargo test
 | `linter_classifies_math_and_mermaid_as_errors_and_links_as_warnings` | Verifies `lint_markdown_files` classifies inline/display math and Mermaid failures as `Error`s and broken local links, same-file/cross-file `#section` anchors, and missing local images as `Warning`s, plus human caret output and JSON output. |
 | `strict_mode_distinguishes_warnings_from_errors_and_welcome_sample_has_zero_errors` | Verifies `has_failures(strict)` behavior and confirms `samples/welcome.md` passes with zero math/Mermaid errors. |
 
-### 2.11 Unit Tests & On-Demand Performance Benchmark
+### 2.11 YAML Front-Matter & Print Layout Suite (`tests/frontmatter.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `parses_valid_yaml_front_matter_and_rejects_prose_between_thematic_breaks` | Verifies parsing of all curated metadata/layout keys (quoted strings, inline comments, hyphen/underscore aliases, paper normalization, unknown custom keys), zero-gap block partitioning, and rejection of regular prose between two `---` thematic breaks. |
+| `linter_warns_on_invalid_known_keys_and_ignores_unknown_keys` | Verifies `mark --check` warns on malformed values for known keys (`paper`, `margin`, `font_size`, `toc_depth`, `justify`) with exact line numbers while ignoring unknown user keys (`tags`). |
+| `pdf_export_applies_front_matter_headers_footers_title_page_and_section_numbering` | Verifies cover page (`title_page: true`), auto title block (only when no leading `# H1`), running header/footer rules, `header: false` opt-out, section numbering, TOC, and clean Typst PDF compilation. |
+| `insert_front_matter_command_prepends_template_and_is_undoable` | Verifies `Insert Front-Matter` pre-fills `title:` from leading `# H1`, keeps `Enter` inside front-matter as single `\n`, and unwinds cleanly on `undo()`. |
+| `opening_document_with_front_matter_places_cursor_at_first_body_character` | Verifies loading a document with YAML front-matter places the initial caret on the first body character after the closing `---` (and trailing blank lines), keeping the capsule collapsed by default. |
+
+### 2.12 Unit Tests & On-Demand Performance Benchmark
 
 - **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`):**
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.

@@ -42,9 +42,11 @@ impl EditorCore {
 
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(text: &str) -> Self {
+        let buffer = DocumentBuffer::from_str(text);
+        let initial_caret = initial_body_offset(&buffer);
         Self {
-            buffer: DocumentBuffer::from_str(text),
-            selection: Selection::collapsed(0),
+            buffer,
+            selection: Selection::collapsed(initial_caret),
             history: History::default(),
             file_path: None,
             find_query: String::new(),
@@ -60,7 +62,8 @@ impl EditorCore {
 
     pub fn load_str(&mut self, text: &str, path: Option<PathBuf>) {
         self.buffer = DocumentBuffer::from_str(text);
-        self.selection = Selection::collapsed(0);
+        let initial_caret = initial_body_offset(&self.buffer);
+        self.selection = Selection::collapsed(initial_caret);
         self.history.clear();
         self.file_path = path;
         self.recompute_find_matches();
@@ -340,8 +343,11 @@ impl EditorCore {
             return;
         }
 
-        // Keep single newlines inside display math, tables, headings, blank lines, and markers.
-        if self.is_inside_display_math(line_idx) || is_non_paragraph_line(&line_text) {
+        // Keep single newlines inside front-matter, display math, tables, headings, blank lines, and markers.
+        if self.is_inside_front_matter(line_idx)
+            || self.is_inside_display_math(line_idx)
+            || is_non_paragraph_line(&line_text)
+        {
             self.replace_range_at(range, "\n", EditKind::InsertWhitespace, now);
             return;
         }
@@ -763,6 +769,46 @@ impl EditorCore {
         );
     }
 
+    /// Inserts a commented YAML front-matter template at the top of the document (or focuses
+    /// existing front-matter if line 0 already begins with a YAML front-matter block).
+    pub fn insert_front_matter(&mut self) {
+        let now = Instant::now();
+        let full_text = self.buffer.text();
+        if let Some(fm) = crate::markdown::parse_front_matter(&full_text) {
+            let target_line = 1.min(fm.line_range.end.saturating_sub(1));
+            let target_byte = self.buffer.line_content_range(target_line).end;
+            self.move_to(target_byte, false);
+            return;
+        }
+
+        // Pre-fill `title:` from the first `# H1` heading or file stem if available.
+        let suggested_title = full_text
+            .lines()
+            .find_map(|l| l.strip_prefix("# ").map(|t| t.trim().to_string()))
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                self.file_path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string)
+            });
+
+        let template = crate::markdown::default_front_matter_template(suggested_title.as_deref());
+        // Select the title value on line 1 (`---\ntitle: <selected>\n...`) for immediate editing.
+        let title_start = "---\ntitle: ".len();
+        let title_end = template[title_start..]
+            .find('\n')
+            .map(|rel| title_start + rel)
+            .unwrap_or(title_start);
+        self.apply_edits_at(
+            vec![(0..0, template)],
+            Selection::new(title_start, title_end),
+            EditKind::Formatting,
+            now,
+        );
+    }
+
     // --- Undo / Redo ---
 
     pub fn undo(&mut self) -> bool {
@@ -1024,6 +1070,23 @@ impl EditorCore {
         inside
     }
 
+    fn is_inside_front_matter(&self, target_line: usize) -> bool {
+        if self.buffer.line_count() < 2 {
+            return false;
+        }
+        if self.buffer.line_text(0).trim_end_matches([' ', '\t']) != "---" {
+            return false;
+        }
+        for i in 1..self.buffer.line_count() {
+            let line = self.buffer.line_text(i);
+            let trimmed = line.trim_end_matches([' ', '\t']);
+            if trimmed == "---" || trimmed == "..." {
+                return target_line <= i;
+            }
+        }
+        false
+    }
+
     fn is_inside_display_math(&self, target_line: usize) -> bool {
         let mut inside_code = false;
         let mut fence_char = b'`';
@@ -1080,6 +1143,18 @@ impl EditorCore {
         }
         None
     }
+}
+
+fn initial_body_offset(buffer: &DocumentBuffer) -> usize {
+    let text = buffer.text();
+    let Some(fm) = crate::markdown::parse_front_matter(&text) else {
+        return 0;
+    };
+    let mut offset = fm.body_start_byte.min(text.len());
+    while offset < text.len() && text.as_bytes()[offset] == b'\n' {
+        offset += 1;
+    }
+    buffer.clamp_to_char_boundary(offset)
 }
 
 fn is_non_paragraph_line(line: &str) -> bool {

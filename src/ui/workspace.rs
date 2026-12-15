@@ -80,6 +80,7 @@ actions!(
         InsertTable,
         InsertHr,
         InsertToc,
+        InsertFrontMatter,
         Heading1,
         Heading2,
         Heading3,
@@ -1288,6 +1289,18 @@ impl MarkWorkspace {
     fn insert_toc(&mut self, _: &InsertToc, window: &mut Window, cx: &mut Context<Self>) {
         self.show_pdf_menu = false;
         self.editor_mut().insert_toc();
+        self.after_edit(window, cx);
+    }
+
+    fn insert_front_matter(
+        &mut self,
+        _: &InsertFrontMatter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_pdf_menu = false;
+        self.editor_mut().insert_front_matter();
+        self.tabs.active_mut().scroll_y = 0.0;
         self.after_edit(window, cx);
     }
 
@@ -3059,6 +3072,14 @@ impl Render for MarkWorkspace {
                     ),
                 )
                 .child(
+                    toolbar_btn("Insert Front-Matter", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| {
+                            this.insert_front_matter(&InsertFrontMatter, w, cx);
+                        }),
+                    ),
+                )
+                .child(
                     toolbar_btn("✕", true).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _w, cx| {
@@ -3478,6 +3499,7 @@ impl Render for MarkWorkspace {
             .on_action(cx.listener(Self::insert_table))
             .on_action(cx.listener(Self::insert_hr))
             .on_action(cx.listener(Self::insert_toc))
+            .on_action(cx.listener(Self::insert_front_matter))
             .on_action(cx.listener(Self::heading_1))
             .on_action(cx.listener(Self::heading_2))
             .on_action(cx.listener(Self::heading_3))

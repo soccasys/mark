@@ -4,6 +4,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 
 use crate::editor::DocumentBuffer;
 
+use super::frontmatter::{FrontMatter, FrontMatterEntry, parse_front_matter};
 use super::links::{
     SlugDeduplicator, extract_heading_title_and_custom_id, find_heading_for_fragment, gfm_slug,
     heading_plain_text,
@@ -66,6 +67,9 @@ pub struct OutlineItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VisualBlockKind {
+    FrontMatter {
+        entries: Vec<FrontMatterEntry>,
+    },
     BlankLine,
     Heading {
         level: u8,
@@ -135,6 +139,8 @@ pub struct ParsedDocument {
     pub blocks: Vec<VisualBlock>,
     pub inlines: Vec<InlineSpan>,
     pub outline: Vec<OutlineItem>,
+    /// Optional parsed YAML front-matter block at the top of the document.
+    pub front_matter: Option<FrontMatter>,
     /// Maximum byte length of any span in `inlines`, used to bound binary-search lookback.
     max_inline_len: usize,
 }
@@ -169,7 +175,8 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_MATH;
+        | Options::ENABLE_MATH
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
 
     let mut inlines = Vec::new();
     let mut tables: Vec<(Range<usize>, Vec<TableAlignment>, Vec<TableRow>)> = Vec::new();
@@ -438,7 +445,25 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
     // paragraphs following display math, code blocks, or blank lines stay aligned with their bullet.
     let mut list_stack: Vec<(usize, usize)> = Vec::new();
 
+    // Parse optional leading YAML front-matter (`--- ... ---`) at line 0.
+    let front_matter = parse_front_matter(&source);
     let mut line_idx = 0;
+    if let Some(ref fm) = front_matter {
+        let fm_end = fm.line_range.end.min(line_count);
+        if fm_end > 0 {
+            let start_byte = buffer.line_content_range(0).start;
+            let end_byte = buffer.line_content_range(fm_end - 1).end;
+            blocks.push(VisualBlock {
+                kind: VisualBlockKind::FrontMatter {
+                    entries: fm.entries.clone(),
+                },
+                line_range: 0..fm_end,
+                byte_range: start_byte..end_byte,
+            });
+            line_idx = fm_end;
+        }
+    }
+
     while line_idx < line_count {
         // 1. Fenced code block
         if let Some((end_line, lang)) = code_by_start_line.get(&line_idx) {
@@ -698,6 +723,7 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
         blocks,
         inlines,
         outline,
+        front_matter,
         max_inline_len,
     }
 }

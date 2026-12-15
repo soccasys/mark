@@ -15,6 +15,7 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 
 use crate::diagram::render_mermaid_to_svg;
+use crate::markdown::{FrontMatter, parse_front_matter};
 use crate::math::engine::{MITEX_TYPST_PRELUDE, MathEngine, MathRenderOptions};
 use crate::ui::fonts::BUNDLED_FONT_BYTES;
 
@@ -243,31 +244,69 @@ fn build_typst_document(
     opts: &PdfExportOptions,
     validate_math: bool,
 ) -> (String, HashMap<String, Vec<u8>>) {
+    let fm = parse_front_matter(markdown);
+    let body_markdown = fm
+        .as_ref()
+        .map(|f| &markdown[f.body_start_byte..])
+        .unwrap_or(markdown);
+
     let cmark_opts = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_MATH;
+        | Options::ENABLE_MATH
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
 
-    let events: Vec<Event<'_>> = Parser::new_ext(markdown, cmark_opts).collect();
+    let events: Vec<Event<'_>> = Parser::new_ext(body_markdown, cmark_opts).collect();
+
+    // Effective options: explicit CLI/UI flags > front-matter > defaults.
+    let eff_include_toc = opts.include_toc || fm.as_ref().and_then(|f| f.toc).unwrap_or(false);
+    let eff_toc_depth = if opts.toc_depth != 3 {
+        opts.toc_depth
+    } else {
+        fm.as_ref()
+            .and_then(|f| f.toc_depth)
+            .unwrap_or(opts.toc_depth)
+    };
+    let eff_toc_page_break =
+        opts.toc_page_break || fm.as_ref().and_then(|f| f.toc_page_break).unwrap_or(false);
+    let eff_justify = fm.as_ref().and_then(|f| f.justify).unwrap_or(true);
+    let eff_number_sections = fm
+        .as_ref()
+        .and_then(|f| f.number_sections)
+        .unwrap_or(false);
 
     // Pass 1: collect footnote definitions and scan TOC / H1 structure.
     let footnotes = extract_footnotes(&events, validate_math);
     let has_explicit_toc = document_has_toc_marker(&events);
-    let toc_active = has_explicit_toc || opts.include_toc;
-    let skip_single_leading_h1 = toc_active && has_single_leading_h1(&events);
-    let auto_toc_after_h1 = opts.include_toc && !has_explicit_toc && skip_single_leading_h1;
-    let auto_toc_at_top = opts.include_toc && !has_explicit_toc && !skip_single_leading_h1;
+    let toc_active = has_explicit_toc || eff_include_toc;
+    let body_has_single_h1 = has_single_leading_h1(&events);
+    let body_starts_with_h1 = first_block_is_h1(&events);
+
+    let emit_title_page = fm
+        .as_ref()
+        .is_some_and(|f| f.title_page == Some(true) && f.title.is_some());
+    let emit_title_block = !emit_title_page
+        && fm.as_ref().is_some_and(|f| {
+            f.title.is_some()
+                && (f.title_block == Some(true)
+                    || (f.title_block != Some(false) && !body_starts_with_h1))
+        });
+
+    let skip_single_leading_h1 = (toc_active || eff_number_sections) && body_has_single_h1;
+    let auto_toc_after_h1 =
+        eff_include_toc && !has_explicit_toc && !emit_title_page && !emit_title_block && skip_single_leading_h1;
+    let auto_toc_at_top = eff_include_toc && !has_explicit_toc && !auto_toc_after_h1;
 
     // Pass 2: render main document body.
     let mut converter = TypstConverter {
-        out: String::with_capacity(markdown.len() * 2),
+        out: String::with_capacity(body_markdown.len() * 2),
         files: HashMap::new(),
         base_dir: opts.base_dir.clone(),
         footnotes,
         validate_math,
-        toc_depth: opts.toc_depth.clamp(1, 6),
-        toc_page_break: opts.toc_page_break,
+        toc_depth: eff_toc_depth.clamp(1, 6),
+        toc_page_break: eff_toc_page_break,
         skip_single_leading_h1,
         auto_toc_after_h1,
         seen_first_heading: false,
@@ -290,35 +329,85 @@ fn build_typst_document(
         img_counter: 0,
     };
 
+    if let Some(ref fm) = fm {
+        if emit_title_page {
+            converter.out.push_str(&render_title_page_typst(fm));
+        } else if emit_title_block {
+            converter.out.push_str(&render_title_block_typst(fm));
+        }
+    }
+
     if auto_toc_at_top {
         converter.emit_toc();
     }
     converter.convert_events(&events);
 
-    let title_meta = opts
-        .title
-        .as_deref()
-        .map(|t| format!("#set document(title: \"{}\")\n", escape_typst_string(t)))
-        .unwrap_or_default();
+    let effective_title = fm
+        .as_ref()
+        .and_then(|f| f.title.as_deref())
+        .or(opts.title.as_deref());
+    let mut doc_meta_parts = Vec::new();
+    if let Some(t) = effective_title {
+        doc_meta_parts.push(format!("title: \"{}\"", escape_typst_string(t)));
+    }
+    if let Some(a) = fm.as_ref().and_then(|f| f.author.as_deref()) {
+        doc_meta_parts.push(format!("author: \"{}\"", escape_typst_string(a)));
+    }
+    let title_meta = if doc_meta_parts.is_empty() {
+        String::new()
+    } else {
+        format!("#set document({})\n", doc_meta_parts.join(", "))
+    };
 
-    let paper = escape_typst_string(&opts.paper);
-    let font_size = opts.font_size_pt.clamp(7.0, 24.0);
+    let paper = escape_typst_string(
+        fm.as_ref()
+            .and_then(|f| f.paper.as_deref())
+            .unwrap_or(&opts.paper),
+    );
+    let margin = fm
+        .as_ref()
+        .and_then(|f| f.margin.as_deref())
+        .unwrap_or("2.2cm");
+    let font_size = fm
+        .as_ref()
+        .and_then(|f| f.font_size_pt)
+        .unwrap_or(opts.font_size_pt)
+        .clamp(7.0, 24.0);
     let code_block_size = (font_size * 0.87).max(6.5);
+
+    // Running header & footer rules.
+    let page_header_clause = fm
+        .as_ref()
+        .map(build_page_header_clause)
+        .unwrap_or_default();
+    let page_footer_clause = build_page_footer_clause(fm.as_ref(), emit_title_page);
+
+    let heading_numbering_rule = if eff_number_sections {
+        r##"#set heading(numbering: (..nums) => {
+  let n = nums.pos()
+  if n.len() > 1 and n.first() == 0 {
+    numbering("1.1", ..n.slice(1))
+  } else {
+    numbering("1.1", ..n)
+  }
+})
+"##
+    } else {
+        ""
+    };
 
     let header = format!(
         r##"{title_meta}#set page(
   paper: "{paper}",
-  margin: (x: 2.2cm, y: 2.2cm),
-  numbering: "1 / 1",
-  number-align: center,
-)
+  margin: (x: {margin}, y: {margin}),
+{page_header_clause}{page_footer_clause})
 #set text(
   font: ("Open Sans", "Libertinus Serif"),
   size: {font_size:.1}pt,
   fill: rgb("#2c313a"),
 )
-#set par(leading: 0.72em, spacing: 0.95em, justify: true)
-#show heading: set par(justify: false)
+#set par(leading: 0.72em, spacing: 0.95em, justify: {eff_justify})
+{heading_numbering_rule}#show heading: set par(justify: false)
 #show table.cell: set par(justify: false)
 #show link: it => std.text(fill: rgb("#2563eb"), it)
 #show raw.where(block: false): it => box(
@@ -342,7 +431,7 @@ fn build_typst_document(
   below: 1.05em,
   sticky: true,
   [
-    #std.text(size: 1.9em, weight: "bold", fill: rgb("#1a1e24"), it.body)
+    #std.text(size: 1.9em, weight: "bold", fill: rgb("#1a1e24"), [#if it.numbering != none {{ counter(heading).display(it.numbering) + h(0.45em) }}#it.body])
     #v(-0.55em)
     #line(length: 100%, stroke: 0.75pt + rgb("#e5e7eb"))
   ],
@@ -352,7 +441,7 @@ fn build_typst_document(
   below: 0.95em,
   sticky: true,
   [
-    #std.text(size: 1.45em, weight: "bold", fill: rgb("#1a1e24"), it.body)
+    #std.text(size: 1.45em, weight: "bold", fill: rgb("#1a1e24"), [#if it.numbering != none {{ counter(heading).display(it.numbering) + h(0.45em) }}#it.body])
     #v(-0.5em)
     #line(length: 100%, stroke: 0.5pt + rgb("#edf0f4"))
   ],
@@ -361,25 +450,25 @@ fn build_typst_document(
   above: 1.5em,
   below: 1.05em,
   sticky: true,
-  std.text(size: 1.22em, weight: "semibold", fill: rgb("#1a1e24"), it.body),
+  std.text(size: 1.22em, weight: "semibold", fill: rgb("#1a1e24"), [#if it.numbering != none {{ counter(heading).display(it.numbering) + h(0.4em) }}#it.body]),
 )
 #show heading.where(level: 4): it => block(
   above: 1.3em,
   below: 0.9em,
   sticky: true,
-  std.text(size: 1.08em, weight: "semibold", fill: rgb("#1a1e24"), it.body),
+  std.text(size: 1.08em, weight: "semibold", fill: rgb("#1a1e24"), [#if it.numbering != none {{ counter(heading).display(it.numbering) + h(0.4em) }}#it.body]),
 )
 #show heading.where(level: 5): it => block(
   above: 1.15em,
   below: 0.8em,
   sticky: true,
-  std.text(size: 1.0em, weight: "semibold", fill: rgb("#2c313a"), it.body),
+  std.text(size: 1.0em, weight: "semibold", fill: rgb("#2c313a"), [#if it.numbering != none {{ counter(heading).display(it.numbering) + h(0.4em) }}#it.body]),
 )
 #show heading.where(level: 6): it => block(
   above: 1.1em,
   below: 0.8em,
   sticky: true,
-  std.text(size: 0.92em, weight: "semibold", fill: rgb("#6b7280"), it.body),
+  std.text(size: 0.92em, weight: "semibold", fill: rgb("#6b7280"), [#if it.numbering != none {{ counter(heading).display(it.numbering) + h(0.4em) }}#it.body]),
 )
 #show outline.entry.where(level: 1): it => {{
   v(4pt, weak: true)
@@ -395,6 +484,171 @@ fn build_typst_document(
 
     let full = format!("{header}\n{}\n", converter.out);
     (full, converter.files)
+}
+
+fn build_page_header_clause(fm: &FrontMatter) -> String {
+    let left = match fm.header.as_deref() {
+        Some("") => String::new(),
+        Some(h) => h.to_string(),
+        None => fm.title.clone().unwrap_or_default(),
+    };
+    let right = match fm.header_right.as_deref() {
+        Some("") => String::new(),
+        Some(r) => r.to_string(),
+        None if !left.is_empty() => fm
+            .version
+            .clone()
+            .or_else(|| fm.date.clone())
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+
+    if left.is_empty() && right.is_empty() {
+        return String::new();
+    }
+
+    let left_esc = escape_typst_markup(&left);
+    let right_esc = escape_typst_markup(&right);
+    format!(
+        "  header: context if counter(page).get().first() > 1 [\n    #set text(size: 8.5pt, fill: rgb(\"#6b7280\"))\n    #grid(columns: (1fr, auto), align: (left, right), [{left_esc}], [{right_esc}])\n    #v(-0.55em)\n    #line(length: 100%, stroke: 0.45pt + rgb(\"#e5e7eb\"))\n  ],\n"
+    )
+}
+
+fn build_page_footer_clause(fm: Option<&FrontMatter>, suppress_page_one: bool) -> String {
+    let show_nums = fm.and_then(|f| f.page_numbers).unwrap_or(true);
+    let num_fmt = escape_typst_string(
+        fm.and_then(|f| f.page_number_format.as_deref())
+            .unwrap_or("1 / 1"),
+    );
+    let left_footer = fm
+        .and_then(|f| f.footer.as_deref())
+        .filter(|s| !s.is_empty())
+        .map(escape_typst_markup);
+
+    match (left_footer, show_nums) {
+        (Some(left), true) => {
+            let guard = if suppress_page_one {
+                "if counter(page).get().first() > 1 "
+            } else {
+                ""
+            };
+            format!(
+                "  numbering: none,\n  footer: context {guard}[\n    #set text(size: 8.5pt, fill: rgb(\"#6b7280\"))\n    #line(length: 100%, stroke: 0.45pt + rgb(\"#e5e7eb\"))\n    #v(-0.55em)\n    #grid(columns: (1fr, auto), align: (left, right), [{left}], [#counter(page).display(\"{num_fmt}\", both: true)])\n  ],\n"
+            )
+        }
+        (Some(left), false) => {
+            let guard = if suppress_page_one {
+                "if counter(page).get().first() > 1 "
+            } else {
+                ""
+            };
+            format!(
+                "  numbering: none,\n  footer: context {guard}[\n    #set text(size: 8.5pt, fill: rgb(\"#6b7280\"))\n    #line(length: 100%, stroke: 0.45pt + rgb(\"#e5e7eb\"))\n    #v(-0.55em)\n    #align(left, [{left}])\n  ],\n"
+            )
+        }
+        (None, true) if suppress_page_one => format!(
+            "  numbering: none,\n  footer: context if counter(page).get().first() > 1 [\n    #set text(size: 9pt, fill: rgb(\"#6b7280\"))\n    #align(center, counter(page).display(\"{num_fmt}\", both: true))\n  ],\n"
+        ),
+        (None, true) => format!("  numbering: \"{num_fmt}\",\n  number-align: center,\n"),
+        (None, false) => "  numbering: none,\n".to_string(),
+    }
+}
+
+fn format_metadata_line(fm: &FrontMatter) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(a) = &fm.author {
+        parts.push(escape_typst_markup(a));
+    }
+    if let Some(v) = &fm.version {
+        parts.push(escape_typst_markup(v));
+    }
+    if let Some(d) = &fm.date {
+        parts.push(escape_typst_markup(d));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("  ·  "))
+    }
+}
+
+fn render_title_block_typst(fm: &FrontMatter) -> String {
+    let title = escape_typst_markup(fm.title.as_deref().unwrap_or_default());
+    let mut out = String::new();
+    out.push_str("#block(width: 100%, below: 1.2em, [\n");
+    out.push_str("  #set par(justify: false)\n");
+    out.push_str(&format!(
+        "  #std.text(size: 2.05em, weight: \"bold\", fill: rgb(\"#1a1e24\"))[{title}]\n"
+    ));
+    if let Some(sub) = &fm.subtitle {
+        let sub_esc = escape_typst_markup(sub);
+        out.push_str("  #v(0.25em)\n");
+        out.push_str(&format!(
+            "  #std.text(size: 1.12em, fill: rgb(\"#4b5563\"))[{sub_esc}]\n"
+        ));
+    }
+    if let Some(meta) = format_metadata_line(fm) {
+        out.push_str("  #v(0.4em)\n");
+        out.push_str(&format!(
+            "  #std.text(size: 9.2pt, fill: rgb(\"#6b7280\"))[{meta}]\n"
+        ));
+    }
+    out.push_str("  #v(0.35em)\n");
+    out.push_str("  #line(length: 100%, stroke: 0.75pt + rgb(\"#e5e7eb\"))\n");
+    out.push_str("])\n\n");
+    out
+}
+
+fn render_title_page_typst(fm: &FrontMatter) -> String {
+    let title = escape_typst_markup(fm.title.as_deref().unwrap_or_default());
+    let mut out = String::new();
+    out.push_str("#v(18%)\n");
+    out.push_str("#block(width: 100%, [\n");
+    out.push_str("  #set par(justify: false)\n");
+    out.push_str("  #line(length: 44pt, stroke: 3pt + rgb(\"#2563eb\"))\n");
+    out.push_str("  #v(0.8em)\n");
+    out.push_str(&format!(
+        "  #std.text(size: 2.35em, weight: \"bold\", fill: rgb(\"#1a1e24\"))[{title}]\n"
+    ));
+    if let Some(sub) = &fm.subtitle {
+        let sub_esc = escape_typst_markup(sub);
+        out.push_str("  #v(0.45em)\n");
+        out.push_str(&format!(
+            "  #std.text(size: 1.2em, fill: rgb(\"#4b5563\"))[{sub_esc}]\n"
+        ));
+    }
+    out.push_str("  #v(1.2em)\n");
+    out.push_str("  #line(length: 100%, stroke: 0.75pt + rgb(\"#e5e7eb\"))\n");
+    if let Some(meta) = format_metadata_line(fm) {
+        out.push_str("  #v(0.6em)\n");
+        out.push_str(&format!(
+            "  #std.text(size: 10pt, fill: rgb(\"#6b7280\"))[{meta}]\n"
+        ));
+    }
+    out.push_str("])\n");
+    out.push_str("#pagebreak()\n\n");
+    out
+}
+
+fn first_block_is_h1(events: &[Event<'_>]) -> bool {
+    for ev in events {
+        match ev {
+            Event::Start(Tag::Heading {
+                level: HeadingLevel::H1,
+                ..
+            }) => return true,
+            Event::Start(
+                Tag::Heading { .. }
+                | Tag::Paragraph
+                | Tag::List(_)
+                | Tag::CodeBlock(_)
+                | Tag::Table(_)
+                | Tag::BlockQuote(_),
+            ) => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn extract_footnotes(events: &[Event<'_>], validate_math: bool) -> HashMap<String, String> {
@@ -684,7 +938,7 @@ impl TypstConverter {
                 if is_first && n == 1 && self.skip_single_leading_h1 {
                     self.in_unoutlined_h1 = true;
                     self.target()
-                        .push_str("\n#heading(level: 1, outlined: false)[");
+                        .push_str("\n#heading(level: 1, outlined: false, numbering: none)[");
                 } else {
                     let hashes = "=".repeat(n);
                     self.target().push_str(&format!("\n{hashes} "));

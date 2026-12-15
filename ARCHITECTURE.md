@@ -25,6 +25,8 @@ Mark is structured into four strictly layered modules so that all core logic—t
       │    local .md & #section   │
       │  • table.rs               │
       │    in-grid WYSIWYG tables │
+      │  • frontmatter.rs         │
+      │    YAML print metadata    │
       │  • highlight.rs           │
       │    syntect code colors    │
       └─────────────┬─────────────┘
@@ -184,6 +186,7 @@ typst_pdf::pdf()  ──►  Tagged, searchable, vector PDF 1.7 bytes
 
 - **UI responsiveness:** Triggering `ExportPdf` (`Ctrl+Shift+E` or the toolbar `PDF` button) opens a native Save dialog and executes Typst compilation + PDF encoding on GPUI's `background_executor()`.
 - **Resilience:** If a full-document compile fails due to half-finished or invalid LaTeX math, the exporter automatically retries with per-equation validation, degrading only broken equations into styled inline red error boxes rather than aborting the PDF.
+- **YAML Front-Matter (`src/markdown/frontmatter.rs`):** Optional leading `--- ... ---` metadata blocks collapse to a compact single-line `▸ Metadata` capsule by default (opening a document places the initial caret on the first character of the body after front-matter) and expand into a syntax-colored editable YAML card on focus (with a clickable `▾ Metadata / Collapse` header bar). On PDF export, front-matter drives document metadata, smart running headers/footers (suppressed on page 1), optional title block or dedicated cover page (`title_page: true`), section numbering (`number_sections: true`), paper/margin/font-size/justification overrides, and TOC settings. Known keys with invalid values surface as `front-matter` warnings in `mark --check`, while unknown custom keys are preserved silently.
 - **Table of Contents:** Standalone `[TOC]` / `[[_TOC_]]` lines (or `include_toc: true` / `--toc`) emit Typst's native `#std.outline(title: ..., depth: N, indent: 1.2em)` with clickable internal PDF links and exact page numbers. When a document starts with a single leading `H1` title, that title is emitted with `outlined: false` so it isn't redundantly listed inside its own TOC.
 - **Headless CLI:** `mark --export-pdf [--toc] [--toc-depth N] [--toc-pagebreak] <input.md> [output.pdf]` invokes the same pure-Rust pipeline without opening a GUI window.
 
