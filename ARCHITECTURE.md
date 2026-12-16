@@ -158,7 +158,7 @@ Rather than constructing hundreds of nested GPUI text-input views (which complic
 - **Scoped 3-row chrome & cross-platform windowing:**
   - **Row 1 (Titlebar):** Brand badge on the left, Theme toggle + window controls on the right (Linux Wayland client-side shadow/resize frame, Windows DWM frame with `WindowControlArea` Snap Layouts, macOS transparent titlebar with `78px` left padding for native traffic lights).
   - **Row 2 (Tab Bar):** Open tabs followed immediately by `+` (New Tab) and `Open`.
-  - **Row 3 (Document Toolbar):** Strictly active-document controls (`Save` gated on `is_dirty`, `PDF ▾` menu, formatting pills, `Undo`/`Redo`/`Find`).
+  - **Row 3 (Document Toolbar):** Strictly active-document controls (`Save` gated on `is_dirty`, `Export ▾` menu for PDF/DOCX/TOC/Front-Matter, formatting pills, `Undo`/`Redo`/`Find`).
   - **Editor Viewport:** Anchors the `☰` Outline toggle button at top-left (`10px, 10px`) and paints an interactive vertical scrollbar along the right edge whenever content overflows.
 - Monitors open file tabs for external disk changes via `cx.observe_window_activation(...)` (instant on Alt-Tab back) plus a 1.5s background timer calling `TabManager::poll_disk_changes()`. Clean tabs auto-reload via `EditorCore::reload_external()` (undoable + marked saved); dirty conflicts and deletions show an inline banner and a `!` indicator on the tab.
 - Implements `gpui::EntityInputHandler` for native typing, dead keys, and IME composition.
@@ -196,10 +196,10 @@ typst_pdf::pdf()  ──►  Tagged, searchable, vector PDF 1.7 bytes
 
 ````text
 ```mermaid source```
-   │  mermaid_rs_renderer::render_with_options()
-   │  (MarkText Light / Dark palette, Open Sans labels)
+   │  merman::Renderer (Shoal / Dagre / Cytoscape + NativeFontContext + SvgPipeline::resvg_safe())
+   │  (MarkText Light / Dark palette, bundled Open Sans labels)
    ▼
-Vector SVG string  ──────────────────────────► Typst PDF export (`#std.align(center, image("assets/mermaid_N.svg"))`)
+Vector SVG string  ──────────────────────────► Typst PDF & Word DOCX export (dual SVG + PNG in DOCX)
    │  resvg::usvg::Tree (pre-loaded with bundled Open Sans & JetBrains Mono)
    │  + resvg::render() at window.scale_factor()
    ▼
@@ -207,4 +207,15 @@ RenderedDiagram  ──►  MermaidCache (bounded LRU)  ──►  GPUI RenderIm
 ````
 
 - Unfocused Mermaid blocks render centered inside a subtle bordered card; clicking anywhere focuses the source lines and opens a live side-by-side preview card (matching Display Math).
-- Invalid/in-progress Mermaid syntax displays a non-crashing inline error banner inside the preview area and degrades cleanly to a raw code block during PDF export.
+- Invalid/in-progress Mermaid syntax reports structured span-based line numbers in the inline error card and degrades cleanly to a raw code block during PDF/DOCX export.
+
+---
+
+## 8. Pure-Rust Word DOCX Export Pipeline (`src/export/docx/`)
+
+Mark exports standards-compliant Office Open XML (`.docx`) packages directly in pure Rust (`zip` + modular OOXML emitters) with zero external tools:
+
+- **`style.rs` (Template-Ready Style Contract):** Separates document emission from visual styling via `DocxStyleMap` (semantic Word style & numbering IDs: `Normal`, `Title`, `Subtitle`, `Heading1`–`Heading6`, `Quote`, `CodeBlock`, `InlineCode`, `MarkTable`, `Hyperlink`, `FootnoteText`, etc.) and `DocxTemplate` (`styles.xml`, `numbering.xml`, `theme1.xml`, `PageLayout`). Today `DocxTemplate::default_mark(...)` provides a MarkText-inspired default; future corporate `.docx`/`.dotx` template support can supply those parts and style IDs without modifying the Markdown emitter.
+- **`omml.rs` (LaTeX → Office Math):** Recursive-descent converter translating LaTeX math (`\frac`, `\sqrt`, scripts, `\int`/`\sum`/`\prod`, `\lim`, `\binom`, matrices, `cases`, `aligned`, accents, Greek/math symbols, `\text`/`\mathbf`/`\mathbb`/`\mathcal`/`\mathfrak`) directly into native editable Word `<m:oMath>` / `<m:oMathPara>` elements. Unsupported macros fall back automatically to high-DPI rendered PNGs (`MathEngine`), and callers can also opt into image mode (`DocxMathMode::Image` / `--math-images`).
+- **`media.rs` & `ooxml.rs`:** Dual-embeds Mermaid diagrams and local `.svg` images with both a 3× HiDPI PNG fallback and a vector `asvg:svgBlip` SVG; embeds local raster images (`.png`, `.jpg`, `.gif`, converting `.webp` → `.png`); emits real Word footnotes (`word/footnotes.xml`), running headers/footers with native `PAGE`/`NUMPAGES` fields, GFM tables, syntax-highlighted code blocks, and Word TOC fields (`word/settings.xml` `updateFields`).
+- **Headless CLI & UI:** `mark --export-docx [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]`, `Ctrl+Alt+Shift+E`, and `Export ▾` → `DOCX` / `DOCX (Math Images)`.

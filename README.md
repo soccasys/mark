@@ -15,9 +15,9 @@ Designed to feel clean and typographically polished like MarkText—without Elec
   - Display math (`$$...$$`) renders centered at native HiDPI resolution, opening a live side-by-side LaTeX source editor + preview card when focused.
   - Zero external binaries (`pdflatex`, MathJax, KaTeX, or WebView are not required).
 - **Full Transaction-Based Undo/Redo:** Time-window coalesced typing/backspacing, exact cursor and selection restoration, and revision-accurate dirty-state tracking across every edit (including checkbox toggles, formatting shortcuts, find/replace, and math edits).
-- **Pure-Rust Mermaid Diagrams (`merman` + `resvg`):** Fenced ```` ```mermaid ```` blocks (flowcharts, sequence, state, class, ER, Gantt, pie, mindmap, gitGraph, and more) render natively at HiDPI resolution in both Light and Dark themes, open a live source + preview card when focused, and embed as crisp vector SVGs when exporting to PDF.
+- **Pure-Rust Mermaid Diagrams (`merman` + `resvg`):** Fenced ```` ```mermaid ```` blocks (flowcharts, sequence, state, class, ER, Gantt, pie, mindmap, gitGraph, and more) render natively at HiDPI resolution in both Light and Dark themes, open a live source + preview card when focused, and embed as crisp vector SVGs when exporting to PDF or DOCX.
 - **Smart Link Navigation (`Ctrl+Click` / `Cmd+Click`):** Open local Markdown links directly inside Mark tabs (or switch to an already-open tab without losing edits), jump to `#section` headings within the active or target document (`file.md#section`) via GFM slugs and `{#custom-id}` attributes, preview targets on Ctrl-hover, and fall back cleanly to the OS handler for web URLs and non-Markdown files.
-- **Native Vector PDF Export (`typst-pdf`) + YAML Front-Matter:** Export any Markdown + LaTeX + Mermaid document directly to a crisp, searchable, tagged PDF using the exact same bundled Open Sans, JetBrains Mono, and New Computer Modern Math fonts—with optional YAML front-matter (`--- ... ---`) for running headers/footers, page numbers, cover/title blocks, section numbering, paper size, margins, font size, and Table of Contents (`Insert Front-Matter` or `Insert [TOC]` in the `PDF ▾` menu, `Ctrl+Shift+E` / `Ctrl+Alt+E`, or headless CLI `mark --export-pdf [--toc]`).
+- **Native Vector PDF (`typst-pdf`) & Word DOCX Export + YAML Front-Matter:** Export any Markdown + LaTeX + Mermaid document directly to a crisp, searchable PDF or a standards-compliant Microsoft Word `.docx` file with zero external tools—supporting native editable Office Math (OMML) equations (with automatic or opt-in high-DPI image mode), dual-embedded vector SVG + PNG Mermaid diagrams and local `.svg`/raster images, tables, syntax-highlighted code blocks, footnotes, and YAML front-matter (`--- ... ---`) for headers/footers, page numbers, cover/title blocks, section numbering, paper size, margins, font size, and Table of Contents (`Export ▾` toolbar menu, `Ctrl+Shift+E` / `Ctrl+Alt+E` / `Ctrl+Alt+Shift+E`, or headless CLI `mark --export-pdf` / `mark --export-docx [--math-images]`).
 - **Drag-and-Drop Files & Images:** Drop one or more `.md` / `.txt` files anywhere onto the Mark window to open them in tabs (or drop local `.png`/`.jpg`/`.gif`/`.webp` images to insert `![alt](path)` at the cursor).
 - **External Disk-Change Monitoring:** Automatically reloads clean tabs when modified externally (preserving scroll and recording an undoable transaction as a safety net), shows an inline **Reload from Disk / Keep Mine** conflict banner when a dirty tab changes on disk, and keeps deleted files safely in memory with a **Save / Dismiss** banner.
 - **MarkText-Inspired Typography, Tabs & Smooth Scrolling:** Bundled **Open Sans** and **JetBrains Mono**, centered reading measure (`780px`), Light ("Paper") and Dark ("Graphite") themes, multi-document tabs with safe unsaved-close prompts, viewport-virtualized scrolling with an interactive vertical scrollbar, zoom controls, and a scrollable Outline sidebar toggled right from the top-left of the editor viewport.
@@ -26,7 +26,7 @@ Designed to feel clean and typographically polished like MarkText—without Elec
 
 ### Prerequisites
 
-- Rust toolchain (`rustc >= 1.92`, `cargo`)
+- Rust toolchain (`rustc >= 1.95`, `cargo`)
 - **Linux:** Wayland + Vulkan + FreeType libraries (GPUI loads `libfontconfig.so.1` via `RUST_FONTCONFIG_DLOPEN=1` in `.cargo/config.toml`)
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`, for Metal)
 - **Windows:** Visual Studio C++ Build Tools / Windows 10+ SDK (`x86_64-pc-windows-msvc`, for Direct3D 11)
@@ -47,6 +47,10 @@ cargo run -- --lint --json --strict path/to/notes.md docs/guide.md
 # Export a Markdown + LaTeX file directly to PDF (with optional Table of Contents)
 cargo run -- --export-pdf samples/welcome.md welcome.pdf
 cargo run -- --export-pdf --toc --toc-depth 3 samples/welcome.md welcome_toc.pdf
+
+# Export directly to Microsoft Word (.docx) with native Office Math (or --math-images)
+cargo run -- --export-docx samples/welcome.md welcome.docx
+cargo run -- --export-docx --toc --math-images samples/welcome.md welcome_img_math.docx
 
 # Build an optimized release binary
 cargo build --release
@@ -70,6 +74,7 @@ Use `Ctrl` on Linux/Windows and `Cmd` on macOS:
 | `Alt+1` … `Alt+9` | Switch directly to Tab 1–9 |
 | `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | Open File(s) / Save / Save As |
 | `Ctrl+Shift+E` / `Ctrl+Alt+E` | Export to PDF / Export to PDF with Table of Contents |
+| `Ctrl+Alt+Shift+E` | Export to Word (`.docx`, Office Math) |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+Shift+X` | Toggle **Bold** / *Italic* / ~~Strikethrough~~ |
 | `` Ctrl+` `` / `Ctrl+K` | Toggle Inline Code / Insert Link |
 | `Ctrl+M` / `Ctrl+Shift+M` | Toggle Inline Math (`$...$`) / Insert Display Math (`$$...$$`) |
@@ -85,9 +90,9 @@ Use `Ctrl` on Linux/Windows and `Cmd` on macOS:
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` | Zoom In / Zoom Out / Reset Zoom |
 | `Ctrl+Click` | Open local Markdown in tab, jump to `#section`, or open external link |
 
-## YAML Front-Matter (PDF & Print Layout)
+## YAML Front-Matter (PDF & DOCX Print Layout)
 
-Mark supports optional YAML front-matter (`---` … `---` at line 1 of a document) to configure print-worthy PDF output. In the editor, front-matter collapses to an unobtrusive single-line **Metadata** capsule by default (with the cursor placed at the first character of the document body on open) and expands into syntax-colored editable YAML on click—with a **Collapse** header bar or clicking back into the body to fold it again. You can insert a starter template anytime from **`PDF ▾` → `Insert Front-Matter`**.
+Mark supports optional YAML front-matter (`---` … `---` at line 1 of a document) to configure print-worthy PDF and DOCX output. In the editor, front-matter collapses to an unobtrusive single-line **Metadata** capsule by default (with the cursor placed at the first character of the document body on open) and expands into syntax-colored editable YAML on click—with a **Collapse** header bar or clicking back into the body to fold it again. You can insert a starter template anytime from **`Export ▾` → `Insert Front-Matter`**.
 
 ```yaml
 ---

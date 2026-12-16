@@ -9,7 +9,10 @@ use gpui::{
     prelude::*, px, size,
 };
 use gpui_platform::application;
-use mark::export::{PdfExportOptions, export_markdown_to_pdf_file};
+use mark::export::{
+    DocxExportOptions, DocxMathMode, PdfExportOptions, export_markdown_to_docx_file,
+    export_markdown_to_pdf_file,
+};
 use mark::lint::lint_markdown_files;
 use mark::ui::workspace::Quit;
 use mark::ui::{MarkWorkspace, bind_keys, load_bundled_fonts};
@@ -137,6 +140,94 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("PDF export failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // Headless CLI mode: `mark --export-docx [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]`
+    if args.get(1).map(|s| s.as_str()) == Some("--export-docx") {
+        let mut include_toc = false;
+        let mut toc_depth: u8 = 3;
+        let mut toc_page_break = false;
+        let mut math_mode = DocxMathMode::Omml;
+        let mut positional = Vec::new();
+
+        let mut i = 2;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--toc" => include_toc = true,
+                "--toc-pagebreak" => {
+                    include_toc = true;
+                    toc_page_break = true;
+                }
+                "--toc-depth" => {
+                    i += 1;
+                    if let Some(val) = args.get(i).and_then(|s| s.parse::<u8>().ok()) {
+                        toc_depth = val.clamp(1, 6);
+                    } else {
+                        eprintln!("Expected integer 1..=6 after --toc-depth");
+                        std::process::exit(2);
+                    }
+                }
+                "--math-images" => math_mode = DocxMathMode::Image,
+                "--math-omml" => math_mode = DocxMathMode::Omml,
+                other if other.starts_with('-') => {
+                    eprintln!("Unknown option: {other}");
+                    eprintln!(
+                        "Usage: mark --export-docx [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]"
+                    );
+                    std::process::exit(2);
+                }
+                other => positional.push(other.to_string()),
+            }
+            i += 1;
+        }
+
+        let Some(input_arg) = positional.first() else {
+            eprintln!(
+                "Usage: mark --export-docx [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]"
+            );
+            std::process::exit(2);
+        };
+        let input_path = PathBuf::from(input_arg);
+        let output_path = positional
+            .get(1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| input_path.with_extension("docx"));
+
+        let markdown = match std::fs::read_to_string(&input_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Failed to read {}: {e}", input_path.display());
+                std::process::exit(1);
+            }
+        };
+
+        let opts = DocxExportOptions {
+            title: input_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string()),
+            base_dir: input_path.parent().map(|p| p.to_path_buf()),
+            include_toc,
+            toc_depth,
+            toc_page_break,
+            math_mode,
+            ..Default::default()
+        };
+
+        match export_markdown_to_docx_file(&markdown, &output_path, &opts) {
+            Ok(bytes) => {
+                println!(
+                    "Exported {} ({:.1} KB)",
+                    output_path.display(),
+                    bytes as f64 / 1024.0
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("DOCX export failed: {e}");
                 std::process::exit(1);
             }
         }

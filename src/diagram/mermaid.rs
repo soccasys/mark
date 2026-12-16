@@ -330,12 +330,9 @@ pub fn render_mermaid_to_svg(source: &str, dark_mode: bool) -> Result<String, St
     render_mermaid_to_svg_detailed(source, dark_mode).map_err(|diag| diag.message)
 }
 
-fn render_mermaid_to_bitmap_detailed(
-    source: &str,
-    opts: MermaidRenderOptions,
-) -> Result<RenderedDiagram, DiagramDiagnostic> {
-    let svg = render_mermaid_to_svg_detailed(source, opts.dark_mode)?;
-    let scale = opts.scale_factor.clamp(1.0, 3.0);
+/// Rasterizes an SVG string into a HiDPI premultiplied RGBA bitmap using Mark's bundled fonts.
+pub fn rasterize_svg_to_bitmap(svg: &str, scale_factor: f32) -> Result<RenderedDiagram, String> {
+    let scale = scale_factor.clamp(1.0, 3.0);
 
     let usvg_opts = UsvgOptions {
         font_family: "Open Sans".to_string(),
@@ -343,18 +340,12 @@ fn render_mermaid_to_bitmap_detailed(
         ..UsvgOptions::default()
     };
 
-    let tree = Tree::from_str(&svg, &usvg_opts).map_err(|e| {
-        let msg = format!("SVG parse error: {e}");
-        DiagramDiagnostic {
-            line: parse_mermaid_error_line(&msg),
-            message: msg,
-        }
-    })?;
+    let tree = Tree::from_str(svg, &usvg_opts).map_err(|e| format!("SVG parse error: {e}"))?;
     let svg_size = tree.size();
     let logical_width = svg_size.width().max(1.0);
     let logical_height = svg_size.height().max(1.0);
 
-    // Clamp extreme raster dimensions to avoid runaway GPU texture allocations.
+    // Clamp extreme raster dimensions to avoid runaway memory/GPU allocations.
     let max_dim_px = 4096.0_f32;
     let raw_w = logical_width * scale;
     let raw_h = logical_height * scale;
@@ -364,10 +355,8 @@ fn render_mermaid_to_bitmap_detailed(
     let width_px = (logical_width * eff_scale).ceil().max(1.0) as u32;
     let height_px = (logical_height * eff_scale).ceil().max(1.0) as u32;
 
-    let mut pixmap = Pixmap::new(width_px, height_px).ok_or_else(|| DiagramDiagnostic {
-        message: "Failed to allocate diagram pixel buffer".to_string(),
-        line: None,
-    })?;
+    let mut pixmap = Pixmap::new(width_px, height_px)
+        .ok_or_else(|| "Failed to allocate diagram pixel buffer".to_string())?;
     let transform = Transform::from_scale(eff_scale, eff_scale);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
@@ -377,6 +366,17 @@ fn render_mermaid_to_bitmap_detailed(
         logical_width,
         logical_height,
         rgba_premultiplied: pixmap.take(),
+    })
+}
+
+fn render_mermaid_to_bitmap_detailed(
+    source: &str,
+    opts: MermaidRenderOptions,
+) -> Result<RenderedDiagram, DiagramDiagnostic> {
+    let svg = render_mermaid_to_svg_detailed(source, opts.dark_mode)?;
+    rasterize_svg_to_bitmap(&svg, opts.scale_factor).map_err(|msg| DiagramDiagnostic {
+        line: parse_mermaid_error_line(&msg),
+        message: msg,
     })
 }
 

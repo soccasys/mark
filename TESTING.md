@@ -147,7 +147,18 @@ cargo test
 | `insert_front_matter_command_prepends_template_and_is_undoable` | Verifies `Insert Front-Matter` pre-fills `title:` from leading `# H1`, keeps `Enter` inside front-matter as single `\n`, and unwinds cleanly on `undo()`. |
 | `opening_document_with_front_matter_places_cursor_at_first_body_character` | Verifies loading a document with YAML front-matter places the initial caret on the first body character after the closing `---` (and trailing blank lines), keeping the capsule collapsed by default. |
 
-### 2.12 Unit Tests & On-Demand Performance Benchmark
+### 2.12 Pure-Rust Word DOCX Export Suite (`tests/docx_export.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `exports_welcome_showcase_to_valid_docx_with_omml_and_mermaid` | Exports `samples/welcome.md` in default OMML mode, validates all required OOXML ZIP parts, native `<m:oMath>` / `<m:oMathPara>` equations, dual-embedded Mermaid PNG + `asvg:svgBlip` SVG, tables, hyperlinks, task boxes, code blocks, and real Word footnotes. |
+| `exports_welcome_showcase_in_math_image_mode` | Exports `samples/welcome.md` with `DocxMathMode::Image`, verifying zero OMML nodes and high-DPI PNG math + Mermaid media embedding. |
+| `exports_local_raster_svg_mermaid_broken_math_and_frontmatter` | Exercises local `.png` + local `.svg` (PNG fallback + `asvg:svgBlip`), Mermaid state diagram, cover page (`title_page: true`), section numbering, Word TOC field + `updateFields`, US Letter page layout, `#anchor` bookmarks, and graceful broken-LaTeX degradation. |
+| `omml_converter_covers_common_latex_constructs_and_rejects_unknown_macros` | Verifies LaTeX → OMML conversion across fractions, roots, scripts, integrals, sums, binomials, matrices, `cases`, limits, accents, `\mathbb`, and clean `Err` fallback on unknown macros. |
+| `custom_docx_template_style_map_is_honored` | Verifies passing a custom `DocxTemplate` / `DocxStyleMap` rebinds headings, body, quotes, code blocks, inline code, and tables to custom Word style IDs (corporate template readiness). |
+| `exports_samples_diagrams_showcase_to_docx` | Exports `samples/diagrams.md` and verifies all 9+ Mermaid diagrams embed cleanly as PNG + vector SVG pairs. |
+
+### 2.13 Unit Tests & On-Demand Performance Benchmark
 
 - **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`):**
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.

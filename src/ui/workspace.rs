@@ -15,7 +15,10 @@ use crate::diagram::{MermaidCache, MermaidCacheKey};
 use crate::editor::{
     CloseTabOutcome, DiskPollEvent, EditKind, EditorCore, ExternalChange, Selection, TabManager,
 };
-use crate::export::{PdfExportOptions, export_markdown_to_pdf_file};
+use crate::export::{
+    DocxExportOptions, DocxMathMode, PdfExportOptions, export_markdown_to_docx_file,
+    export_markdown_to_pdf_file,
+};
 use crate::markdown::{
     InlineKind, ResolvedLink, TableAlignment, TableEdit, TableGrid, TableLocation, TableNavOutcome,
     cell_selection, delete_column_grid, delete_row_grid, delete_table_grid, enter_next_row,
@@ -98,6 +101,8 @@ actions!(
         SaveFileAs,
         ExportPdf,
         ExportPdfWithToc,
+        ExportDocx,
+        ExportDocxMathImages,
         CloseTab,
         NextTab,
         PrevTab,
@@ -241,6 +246,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("shift-s"), SaveFileAs, None),
         KeyBinding::new(primary!("shift-e"), ExportPdf, None),
         KeyBinding::new(primary!("alt-e"), ExportPdfWithToc, None),
+        KeyBinding::new(primary!("alt-shift-e"), ExportDocx, None),
         // Workspace UI
         KeyBinding::new(primary!("shift-d"), ToggleTheme, None),
         KeyBinding::new(primary!("\\"), ToggleOutline, None),
@@ -1652,6 +1658,90 @@ impl MarkWorkspace {
         self.start_pdf_export(true, cx);
     }
 
+    fn export_docx(&mut self, _: &ExportDocx, _window: &mut Window, cx: &mut Context<Self>) {
+        self.show_pdf_menu = false;
+        self.start_docx_export(DocxMathMode::Omml, cx);
+    }
+
+    fn export_docx_math_images(
+        &mut self,
+        _: &ExportDocxMathImages,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_pdf_menu = false;
+        self.start_docx_export(DocxMathMode::Image, cx);
+    }
+
+    fn start_docx_export(&mut self, math_mode: DocxMathMode, cx: &mut Context<Self>) {
+        let dir = dialog_starting_dir(
+            self.editor().file_path.as_deref(),
+            std::env::current_dir().ok().as_deref(),
+        );
+        let stem = self
+            .editor()
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .unwrap_or("document");
+        let suggested = format!("{stem}.docx");
+        let title = Some(stem.to_string());
+        let base_dir = self
+            .editor()
+            .file_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf());
+        let markdown = self.editor().buffer.text();
+
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |ws, cx| {
+                    ws.status_message = Some(StatusMessage::info(match math_mode {
+                        DocxMathMode::Omml => "Exporting DOCX…",
+                        DocxMathMode::Image => "Exporting DOCX (Math Images)…",
+                    }));
+                    cx.notify();
+                });
+
+                let export_path = path.clone();
+                let opts = DocxExportOptions {
+                    title,
+                    base_dir,
+                    math_mode,
+                    ..Default::default()
+                };
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { export_markdown_to_docx_file(&markdown, &export_path, &opts) })
+                    .await;
+
+                let _ = this.update(cx, |ws, cx| {
+                    match result {
+                        Ok(bytes) => {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("document.docx");
+                            ws.status_message = Some(StatusMessage::info(format!(
+                                "Exported {name} ({:.1} KB)",
+                                bytes as f64 / 1024.0
+                            )));
+                        }
+                        Err(err) => {
+                            ws.status_message =
+                                Some(StatusMessage::error(format!("DOCX export failed: {err}")));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn start_pdf_export(&mut self, include_toc: bool, cx: &mut Context<Self>) {
         let dir = dialog_starting_dir(
             self.editor().file_path.as_deref(),
@@ -2914,7 +3004,7 @@ impl Render for MarkWorkspace {
                         )
                     }))
                     .child(
-                        toolbar_btn("PDF ▾", true)
+                        toolbar_btn("Export ▾", true)
                             .when(self.show_pdf_menu, |d| d.bg(theme.surface_hover))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -3022,7 +3112,7 @@ impl Render for MarkWorkspace {
                     }),
             );
 
-        // Compact PDF export dropdown bar (shown when `PDF ▾` is clicked)
+        // Compact export dropdown bar (shown when `Export ▾` is clicked)
         let pdf_menu_bar = self.show_pdf_menu.then(|| {
             div()
                 .w_full()
@@ -3040,16 +3130,16 @@ impl Render for MarkWorkspace {
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted)
-                        .child("PDF Export:"),
+                        .child("Export:"),
                 )
                 .child(
-                    toolbar_btn("Export PDF", true).on_mouse_down(
+                    toolbar_btn("PDF", true).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, w, cx| this.export_pdf(&ExportPdf, w, cx)),
                     ),
                 )
                 .child(
-                    toolbar_btn("Export PDF + TOC", true)
+                    toolbar_btn("PDF + TOC", true)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.accent)
                         .on_mouse_down(
@@ -3060,13 +3150,27 @@ impl Render for MarkWorkspace {
                         ),
                 )
                 .child(
+                    toolbar_btn("DOCX", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.export_docx(&ExportDocx, w, cx)),
+                    ),
+                )
+                .child(
+                    toolbar_btn("DOCX (Math Images)", true).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| {
+                            this.export_docx_math_images(&ExportDocxMathImages, w, cx);
+                        }),
+                    ),
+                )
+                .child(
                     div()
                         .w(px(1.0))
                         .h(px(14.0))
                         .bg(theme.border),
                 )
                 .child(
-                    toolbar_btn("Insert [TOC] in Document", true).on_mouse_down(
+                    toolbar_btn("Insert [TOC]", true).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, w, cx| this.insert_toc(&InsertToc, w, cx)),
                     ),
@@ -3517,6 +3621,8 @@ impl Render for MarkWorkspace {
             .on_action(cx.listener(Self::save_file_as))
             .on_action(cx.listener(Self::export_pdf))
             .on_action(cx.listener(Self::export_pdf_with_toc))
+            .on_action(cx.listener(Self::export_docx))
+            .on_action(cx.listener(Self::export_docx_math_images))
             .on_action(cx.listener(Self::close_tab_action))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))

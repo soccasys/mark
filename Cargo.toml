@@ -26,6 +26,7 @@ typst-render = "0.15.1"
 typst-assets = { version = "0.15.1", features = ["fonts"] }
 syntect = { version = "5.2", default-features = false, features = ["default-fancy"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 smallvec = "1.13"
 unicode-segmentation = "1.12"
 open = "5"
