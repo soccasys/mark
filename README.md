@@ -126,7 +126,7 @@ All keys are optional and accept either `snake_case` or `kebab-case` (unknown ke
 | `paper` | `a4`, `us-letter`, `a5`, `a3`, `us-legal` | Page size (default `a4`; `letter` / `legal` aliases accepted). |
 | `margin` | `2.2cm`, `25mm`, `1in`, `60pt` | Page margin on all sides (default `2.2cm`). |
 | `font_size` | `10.5pt` (`7`–`24`) | Base body font size (default `10.5pt`). |
-| `justify` | `true` / `false` | Justify body paragraphs in the exported PDF (default `true`; headings and table cells stay left-aligned). |
+| `justify` | `true` / `false` | Justify body paragraphs in exported PDF and DOCX documents (default `true`; headings and table cells stay left-aligned). |
 | `number_sections` | `true` / `false` | Hierarchical `1`, `1.1`, `1.1.1` section numbering (leaves a single leading document `# H1` title unnumbered). |
 | `toc`, `toc_depth`, `toc_page_break` | `true`/`false`, `1`–`6` | Enable clickable Table of Contents, heading depth (default `3`), and optional page break after TOC. Explicit CLI flags override front-matter. |
 
@@ -144,14 +144,14 @@ mark/
 ├── assets/
 │   ├── fonts/             # Bundled Open Sans & JetBrains Mono TTFs + OFL-1.1 text
 │   └── screenshot.png     # Editor screenshot used in README.md
-├── samples/welcome.md     # Built-in Markdown + LaTeX showcase document
+├── samples/               # Built-in Markdown + LaTeX (welcome.md) & Mermaid (diagrams.md) showcases
 ├── src/
-│   ├── main.rs            # Application bootstrap, font registration, window setup, CLI (--export-pdf, --check)
+│   ├── main.rs            # Application bootstrap, font registration, window setup, CLI (--export-pdf, --export-docx, --check)
 │   ├── lib.rs             # Library root
 │   ├── lint.rs            # Headless Markdown syntax & link/anchor/image validator (--check / --lint)
-│   ├── diagram/           # Pure-Rust Mermaid -> SVG -> HiDPI RGBA renderer & LRU cache
+│   ├── diagram/           # Pure-Rust Mermaid (merman) -> SVG -> HiDPI RGBA renderer & LRU cache
 │   ├── editor/            # Rope buffer, selection, transaction undo/redo, tabs, editing commands
-│   ├── export/            # Pure-Rust Markdown + LaTeX -> Typst -> PDF exporter
+│   ├── export/            # Pure-Rust PDF (Typst) & Word DOCX (OOXML + Office Math) exporters
 │   ├── markdown/          # pulldown-cmark parser, link/anchor resolver, contextual-reveal projection, syntect highlighting
 │   ├── math/              # MiTeX + Typst pure-Rust math rasterizer and LRU cache
 │   └── ui/                # GPUI custom editor Element, workspace View, MarkText themes, fonts
