@@ -97,6 +97,8 @@ cargo test
 | `mermaid_cache_tracks_hits_misses_and_bounds_capacity` | Verifies hit/miss tracking, whitespace normalization, and bounded eviction. |
 | `empty_mermaid_returns_clean_error` | Verifies blank diagram input returns an error cleanly. |
 | `mermaid_diagrams_export_cleanly_to_typst_pdf` | Verifies Mermaid blocks embed as vector SVG inside Typst-generated PDFs. |
+| `samples_diagrams_showcase_renders_and_exports_to_pdf` | Verifies all showcase diagrams in `samples/diagrams.md` (flowcharts with subgraphs, simple/composite/fork-join/TCP state machines, sequence, class, ER, pie, mindmap) validate, render cleanly in Light & Dark themes, and export to PDF. |
+| `invalid_mermaid_reports_structured_diagnostic_with_line_number` | Verifies `merman` parse errors report structured `DiagramDiagnostic` messages with exact 1-based line numbers. |
 
 ### 2.7 External File-Change Suite (`tests/external_changes.rs`)
 

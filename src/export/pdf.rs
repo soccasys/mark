@@ -14,7 +14,7 @@ use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 
-use crate::diagram::render_mermaid_to_svg;
+use crate::diagram::{render_mermaid_to_svg, svg_logical_size};
 use crate::markdown::{FrontMatter, parse_front_matter};
 use crate::math::engine::{MITEX_TYPST_PRELUDE, MathEngine, MathRenderOptions};
 use crate::ui::fonts::BUNDLED_FONT_BYTES;
@@ -820,9 +820,21 @@ impl TypstConverter {
                         if is_mermaid && let Ok(svg) = render_mermaid_to_svg(code, false) {
                             let vpath = format!("assets/mermaid_{}.svg", self.img_counter);
                             self.img_counter += 1;
-                            self.files.insert(vpath.clone(), svg.into_bytes());
+                            let img_call = if let Some((w_px, h_px)) = svg_logical_size(&svg) {
+                                // Match ~10.5pt prose scale (~0.72 pt per CSS px), clamped to
+                                // page content width & height so small diagrams aren't blown up
+                                // and tall state/ER diagrams never clip off an A4/Letter page.
+                                let nat_w = w_px * 0.72;
+                                let nat_h = h_px * 0.72;
+                                let scale = (430.0 / nat_w).min(520.0 / nat_h).min(1.0);
+                                let draw_w = (nat_w * scale).max(24.0);
+                                format!("image(\"{vpath}\", width: {draw_w:.1}pt)")
+                            } else {
+                                format!("image(\"{vpath}\", width: 92%)")
+                            };
+                            self.files.insert(vpath, svg.into_bytes());
                             self.target().push_str(&format!(
-                                "\n{cont_indent}#std.align(center, block(above: 0.9em, below: 0.9em, image(\"{vpath}\", width: 92%))){trailing}"
+                                "\n{cont_indent}#std.align(center, block(above: 0.9em, below: 0.9em, {img_call})){trailing}"
                             ));
                         } else {
                             let escaped = escape_typst_string(code);

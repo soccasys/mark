@@ -1,5 +1,6 @@
 use mark::diagram::{
     MermaidCache, MermaidRenderOptions, render_mermaid_to_bitmap, render_mermaid_to_svg,
+    validate_mermaid,
 };
 use mark::editor::DocumentBuffer;
 use mark::export::{PdfExportOptions, export_markdown_to_pdf};
@@ -124,4 +125,55 @@ flowchart LR
         .expect("PDF with Mermaid diagram should export cleanly");
     assert!(pdf.starts_with(b"%PDF-"));
     assert!(pdf.len() > 8_000);
+}
+
+#[test]
+fn samples_diagrams_showcase_renders_and_exports_to_pdf() {
+    let md = include_str!("../samples/diagrams.md");
+    let buf = DocumentBuffer::from_str(md);
+    let parsed = parse_markdown(&buf);
+
+    let sources: Vec<&str> = parsed
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.kind {
+            VisualBlockKind::Mermaid { source, .. } => Some(source.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        sources.len() >= 9,
+        "expected at least 9 Mermaid showcase diagrams, got {}",
+        sources.len()
+    );
+
+    for (idx, src) in sources.iter().enumerate() {
+        validate_mermaid(src).unwrap_or_else(|e| panic!("diagram #{idx} failed validation: {e}"));
+        for dark_mode in [false, true] {
+            let rendered = render_mermaid_to_bitmap(
+                src,
+                MermaidRenderOptions {
+                    dark_mode,
+                    scale_factor: 2.0,
+                },
+            )
+            .unwrap_or_else(|e| panic!("diagram #{idx} (dark={dark_mode}) failed bitmap: {e}"));
+            assert!(rendered.width_px > 40);
+            assert!(rendered.height_px > 40);
+            assert!(rendered_diagram_to_gpui(&rendered).is_some());
+        }
+    }
+
+    let pdf = export_markdown_to_pdf(md, &PdfExportOptions::default())
+        .expect("samples/diagrams.md should export cleanly to PDF");
+    assert!(pdf.starts_with(b"%PDF-"));
+    assert!(pdf.len() > 20_000);
+}
+
+#[test]
+fn invalid_mermaid_reports_structured_diagnostic_with_line_number() {
+    let broken = "stateDiagram-v2\n    [*] --> Ready\n    Ready --> --> Broken";
+    let diag = validate_mermaid(broken).expect_err("broken state diagram should fail");
+    assert!(!diag.message.is_empty());
+    assert_eq!(diag.line, Some(3), "expected error on line 3, got {diag:?}");
 }

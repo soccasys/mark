@@ -2159,7 +2159,7 @@ impl Element for MarkdownEditorElement {
                         );
 
                         let max_diagram_w = (content_width - 28.0).max(120.0);
-                        let max_diagram_h = 460.0_f32;
+                        let max_diagram_h = if block_focused { 460.0_f32 } else { 780.0_f32 };
                         let err_msg_wrapped = rendered_res.as_ref().err().map(|diag| {
                             let msg = format!("Mermaid error: {}", diag.message);
                             let run = vec![make_text_run(
