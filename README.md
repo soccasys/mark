@@ -31,35 +31,111 @@ Designed to feel clean and typographically polished like MarkText—without Elec
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`, for Metal)
 - **Windows:** Visual Studio C++ Build Tools / Windows 10+ SDK (`x86_64-pc-windows-msvc`, for Direct3D 11)
 
-### Build & Run
+### Build & Install
 
 ```bash
-# Launch with the built-in showcase document (samples/welcome.md)
-cargo run
-
-# Open one or more Markdown files in tabs
-cargo run -- path/to/notes.md path/to/paper.md
-
-# Validate LaTeX math, Mermaid diagrams, and local links/anchors/images (CLI / LLM / CI)
-cargo run -- --check path/to/notes.md
-cargo run -- --lint --json --strict path/to/notes.md docs/guide.md
-
-# Export a Markdown + LaTeX file directly to PDF (with optional Table of Contents)
-cargo run -- --export-pdf samples/welcome.md welcome.pdf
-cargo run -- --export-pdf --toc --toc-depth 3 samples/welcome.md welcome_toc.pdf
-
-# Export directly to Microsoft Word (.docx) with native Office Math (or --math-images)
-cargo run -- --export-docx samples/welcome.md welcome.docx
-cargo run -- --export-docx --toc --math-images samples/welcome.md welcome_img_math.docx
-
-# Build an optimized release binary
+# Build an optimized release binary (target/release/mark)
 cargo build --release
+
+# Or install `mark` directly onto your PATH (~/.cargo/bin/mark)
+cargo install --path .
 ```
+
+If you prefer to run from a source checkout without installing, replace `mark` in any example below with `cargo run --` (for example, `cargo run -- --help` or `cargo run -- samples/welcome.md`).
 
 ### Run Tests
 
 ```bash
 cargo test
+```
+
+## Command-Line Usage
+
+### Help & Version
+
+```bash
+# Show all modes, options, and examples
+mark --help        # or: mark -h
+
+# Show installed version
+mark --version     # or: mark -V
+
+# Show options for a specific CLI mode
+mark --check --help
+mark --export-pdf --help
+mark --export-docx --help
+```
+
+### Launching the Editor
+
+```bash
+# Launch with the built-in Markdown + LaTeX showcase (samples/welcome.md)
+mark
+
+# Open a single file (or start a new file at that path if it doesn't exist yet)
+mark notes.md
+
+# Open multiple files side-by-side in tabs
+mark notes.md paper.md docs/guide.md
+
+# Open a file whose name starts with a dash
+mark -- -draft.md
+```
+
+### Checking & Linting Documents (`--check` / `--lint`)
+
+Validate LaTeX math, Mermaid diagrams, YAML front-matter keys/values, local file links, heading anchors, and image paths without opening a window—useful in terminals, pre-commit hooks, CI pipelines, and AI/LLM workflows:
+
+```bash
+# Check one or more files with human-readable compiler-style diagnostics
+mark --check notes.md
+mark --check docs/guide.md samples/welcome.md
+
+# Treat warnings as errors (non-zero exit code on any warning or error)
+mark --check --strict notes.md
+
+# Emit machine-readable JSON diagnostics (note: --lint is an alias for --check)
+mark --lint --json --strict notes.md docs/guide.md
+```
+
+Exit codes: `0` when clean (no errors, or no warnings with `--strict`), `1` when diagnostics fail, and `2` on invalid arguments or I/O errors.
+
+### Exporting to PDF (`--export-pdf`)
+
+Render Markdown + LaTeX + Mermaid directly to a searchable vector PDF using pure-Rust Typst:
+
+```bash
+# Export to paper.pdf next to paper.md
+mark --export-pdf paper.md
+
+# Export to a specific output path
+mark --export-pdf samples/welcome.md out/welcome.pdf
+
+# Add a clickable Table of Contents (default depth: 3)
+mark --export-pdf --toc samples/welcome.md out/welcome_toc.pdf
+
+# Customize TOC heading depth (1–6) and place a page break after the TOC
+mark --export-pdf --toc --toc-depth 2 --toc-pagebreak paper.md out/paper.pdf
+```
+
+Explicit CLI flags override matching `toc`, `toc_depth`, and `toc_page_break` settings in the document's YAML front-matter.
+
+### Exporting to Word (`.docx`) (`--export-docx`)
+
+Export to a standards-compliant Microsoft Word `.docx` document with native editable Office Math (OMML) equations and dual-embedded SVG + PNG diagrams:
+
+```bash
+# Export to paper.docx next to paper.md (native Office Math by default)
+mark --export-docx paper.md
+
+# Export to a custom path with a Table of Contents
+mark --export-docx --toc --toc-depth 3 samples/welcome.md out/welcome.docx
+
+# Render equations as high-DPI PNG images instead of Office Math (for maximum viewer compatibility)
+mark --export-docx --math-images samples/welcome.md out/welcome_img_math.docx
+
+# Explicitly request native Office Math with a TOC page break
+mark --export-docx --math-omml --toc-pagebreak paper.md out/paper.docx
 ```
 
 ## Keyboard Shortcuts
@@ -146,7 +222,7 @@ mark/
 │   └── screenshot.png     # Editor screenshot used in README.md
 ├── samples/               # Built-in Markdown + LaTeX (welcome.md) & Mermaid (diagrams.md) showcases
 ├── src/
-│   ├── main.rs            # Application bootstrap, font registration, window setup, CLI (--export-pdf, --export-docx, --check)
+│   ├── main.rs            # Application bootstrap, font registration, window setup, CLI (--help, --export-pdf, --export-docx, --check)
 │   ├── lib.rs             # Library root
 │   ├── lint.rs            # Headless Markdown syntax & link/anchor/image validator (--check / --lint)
 │   ├── diagram/           # Pure-Rust Mermaid (merman) -> SVG -> HiDPI RGBA renderer & LRU cache

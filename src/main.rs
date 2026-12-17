@@ -19,6 +19,116 @@ use mark::ui::{MarkWorkspace, bind_keys, load_bundled_fonts};
 
 const WELCOME_MARKDOWN: &str = include_str!("../samples/welcome.md");
 
+fn print_version() {
+    println!("mark {}", env!("CARGO_PKG_VERSION"));
+}
+
+fn print_help() {
+    println!(
+        "\
+Mark {} — {}
+
+USAGE:
+    mark [FILE]...
+    mark --check [OPTIONS] <FILE>...
+    mark --export-pdf [OPTIONS] <INPUT.md> [OUTPUT.pdf]
+    mark --export-docx [OPTIONS] <INPUT.md> [OUTPUT.docx]
+
+MODES:
+    [FILE]...                   Launch the GUI editor (opens welcome showcase if omitted)
+    --check, --lint             Validate LaTeX math, Mermaid diagrams, front-matter,
+                                local links, anchors, and images
+    --export-pdf                Export a Markdown file to a vector PDF via Typst
+    --export-docx               Export a Markdown file to Microsoft Word (.docx)
+
+GENERAL OPTIONS:
+    -h, --help                  Print this help message (or mode-specific help when
+                                combined with --check, --export-pdf, or --export-docx)
+    -V, --version               Print version information
+
+CHECK OPTIONS (mark --check / --lint):
+    --strict                    Treat warnings as errors (non-zero exit code)
+    --json                      Output diagnostics as JSON
+
+EXPORT OPTIONS (mark --export-pdf / --export-docx):
+    --toc                       Include a Table of Contents
+    --toc-depth <1-6>           Maximum heading depth in the Table of Contents (default: 3)
+    --toc-pagebreak             Insert a page break after the Table of Contents (implies --toc)
+    --math-omml                 (--export-docx) Emit native Office Math equations (default)
+    --math-images               (--export-docx) Render math as high-DPI PNG images
+
+EXAMPLES:
+    mark
+    mark notes.md paper.md
+    mark --check docs/guide.md
+    mark --check --strict --json notes.md docs/guide.md
+    mark --export-pdf paper.md
+    mark --export-pdf --toc --toc-depth 2 --toc-pagebreak paper.md out/paper.pdf
+    mark --export-docx --toc paper.md
+    mark --export-docx --math-images paper.md out/paper.docx",
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_DESCRIPTION"),
+    );
+}
+
+fn print_check_help() {
+    println!(
+        "\
+Usage: mark --check [OPTIONS] <FILE>...
+       mark --lint  [OPTIONS] <FILE>...
+
+Validate LaTeX math, Mermaid diagrams, YAML front-matter, local links, anchors, and images.
+
+Options:
+    --strict        Treat warnings as errors (exit status 1)
+    --json          Emit diagnostics as JSON
+    -h, --help      Print this help message
+
+Exit status:
+    0               No errors (and no warnings with --strict)
+    1               One or more validation failures found
+    2               Invalid arguments or I/O error"
+    );
+}
+
+fn print_export_pdf_help() {
+    println!(
+        "\
+Usage: mark --export-pdf [OPTIONS] <INPUT.md> [OUTPUT.pdf]
+
+Export a Markdown + LaTeX + Mermaid document to a vector PDF.
+If OUTPUT.pdf is omitted, writes next to INPUT.md with a .pdf extension.
+
+Options:
+    --toc               Include a clickable Table of Contents
+    --toc-depth <1-6>   Maximum heading depth in the Table of Contents (default: 3)
+    --toc-pagebreak     Insert a page break after the Table of Contents (implies --toc)
+    -h, --help          Print this help message"
+    );
+}
+
+fn print_export_docx_help() {
+    println!(
+        "\
+Usage: mark --export-docx [OPTIONS] <INPUT.md> [OUTPUT.docx]
+
+Export a Markdown + LaTeX + Mermaid document to Microsoft Word (.docx).
+If OUTPUT.docx is omitted, writes next to INPUT.md with a .docx extension.
+
+Options:
+    --toc               Include a Table of Contents
+    --toc-depth <1-6>   Maximum heading depth in the Table of Contents (default: 3)
+    --toc-pagebreak     Insert a page break after the Table of Contents (implies --toc)
+    --math-omml         Emit native editable Office Math (OMML) equations (default)
+    --math-images       Render math as high-DPI PNG images instead of OMML
+    -h, --help          Print this help message"
+    );
+}
+
+fn parse_toc_depth(value: &str) -> Option<u8> {
+    value.parse::<u8>().ok().map(|v| v.clamp(1, 6))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
@@ -30,14 +140,25 @@ fn main() {
         let mut strict = false;
         let mut json_output = false;
         let mut files: Vec<PathBuf> = Vec::new();
+        let mut parse_opts = true;
 
         for arg in args.iter().skip(2) {
+            if !parse_opts {
+                files.push(PathBuf::from(arg));
+                continue;
+            }
             match arg.as_str() {
+                "-h" | "--help" => {
+                    print_check_help();
+                    return;
+                }
+                "--" => parse_opts = false,
                 "--strict" => strict = true,
                 "--json" => json_output = true,
-                other if other.starts_with('-') => {
+                other if other.starts_with('-') && other.len() > 1 => {
                     eprintln!("Unknown option: {other}");
                     eprintln!("Usage: mark --check [--strict] [--json] <file1.md> [file2.md ...]");
+                    eprintln!("Run 'mark --check --help' for more information.");
                     std::process::exit(2);
                 }
                 path => files.push(PathBuf::from(path)),
@@ -46,6 +167,7 @@ fn main() {
 
         if files.is_empty() {
             eprintln!("Usage: mark --check [--strict] [--json] <file1.md> [file2.md ...]");
+            eprintln!("Run 'mark --check --help' for more information.");
             std::process::exit(2);
         }
 
@@ -74,10 +196,21 @@ fn main() {
         let mut toc_depth: u8 = 3;
         let mut toc_page_break = false;
         let mut positional = Vec::new();
+        let mut parse_opts = true;
 
         let mut i = 2;
         while i < args.len() {
+            if !parse_opts {
+                positional.push(args[i].clone());
+                i += 1;
+                continue;
+            }
             match args[i].as_str() {
+                "-h" | "--help" => {
+                    print_export_pdf_help();
+                    return;
+                }
+                "--" => parse_opts = false,
                 "--toc" => include_toc = true,
                 "--toc-pagebreak" => {
                     include_toc = true;
@@ -85,12 +218,29 @@ fn main() {
                 }
                 "--toc-depth" => {
                     i += 1;
-                    if let Some(val) = args.get(i).and_then(|s| s.parse::<u8>().ok()) {
-                        toc_depth = val.clamp(1, 6);
+                    if let Some(val) = args.get(i).and_then(|s| parse_toc_depth(s)) {
+                        toc_depth = val;
                     } else {
                         eprintln!("Expected integer 1..=6 after --toc-depth");
                         std::process::exit(2);
                     }
+                }
+                other if other.starts_with("--toc-depth=") => {
+                    let raw = &other["--toc-depth=".len()..];
+                    if let Some(val) = parse_toc_depth(raw) {
+                        toc_depth = val;
+                    } else {
+                        eprintln!("Expected integer 1..=6 for --toc-depth");
+                        std::process::exit(2);
+                    }
+                }
+                other if other.starts_with('-') && other.len() > 1 => {
+                    eprintln!("Unknown option: {other}");
+                    eprintln!(
+                        "Usage: mark --export-pdf [--toc] [--toc-depth N] [--toc-pagebreak] <input.md> [output.pdf]"
+                    );
+                    eprintln!("Run 'mark --export-pdf --help' for more information.");
+                    std::process::exit(2);
                 }
                 other => positional.push(other.to_string()),
             }
@@ -101,6 +251,7 @@ fn main() {
             eprintln!(
                 "Usage: mark --export-pdf [--toc] [--toc-depth N] [--toc-pagebreak] <input.md> [output.pdf]"
             );
+            eprintln!("Run 'mark --export-pdf --help' for more information.");
             std::process::exit(2);
         };
         let input_path = PathBuf::from(input_arg);
@@ -152,10 +303,21 @@ fn main() {
         let mut toc_page_break = false;
         let mut math_mode = DocxMathMode::Omml;
         let mut positional = Vec::new();
+        let mut parse_opts = true;
 
         let mut i = 2;
         while i < args.len() {
+            if !parse_opts {
+                positional.push(args[i].clone());
+                i += 1;
+                continue;
+            }
             match args[i].as_str() {
+                "-h" | "--help" => {
+                    print_export_docx_help();
+                    return;
+                }
+                "--" => parse_opts = false,
                 "--toc" => include_toc = true,
                 "--toc-pagebreak" => {
                     include_toc = true;
@@ -163,20 +325,30 @@ fn main() {
                 }
                 "--toc-depth" => {
                     i += 1;
-                    if let Some(val) = args.get(i).and_then(|s| s.parse::<u8>().ok()) {
-                        toc_depth = val.clamp(1, 6);
+                    if let Some(val) = args.get(i).and_then(|s| parse_toc_depth(s)) {
+                        toc_depth = val;
                     } else {
                         eprintln!("Expected integer 1..=6 after --toc-depth");
                         std::process::exit(2);
                     }
                 }
+                other if other.starts_with("--toc-depth=") => {
+                    let raw = &other["--toc-depth=".len()..];
+                    if let Some(val) = parse_toc_depth(raw) {
+                        toc_depth = val;
+                    } else {
+                        eprintln!("Expected integer 1..=6 for --toc-depth");
+                        std::process::exit(2);
+                    }
+                }
                 "--math-images" => math_mode = DocxMathMode::Image,
                 "--math-omml" => math_mode = DocxMathMode::Omml,
-                other if other.starts_with('-') => {
+                other if other.starts_with('-') && other.len() > 1 => {
                     eprintln!("Unknown option: {other}");
                     eprintln!(
                         "Usage: mark --export-docx [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]"
                     );
+                    eprintln!("Run 'mark --export-docx --help' for more information.");
                     std::process::exit(2);
                 }
                 other => positional.push(other.to_string()),
@@ -188,6 +360,7 @@ fn main() {
             eprintln!(
                 "Usage: mark --export-docx [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]"
             );
+            eprintln!("Run 'mark --export-docx --help' for more information.");
             std::process::exit(2);
         };
         let input_path = PathBuf::from(input_arg);
@@ -233,7 +406,31 @@ fn main() {
         }
     }
 
-    let cli_paths: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();
+    let mut cli_paths: Vec<PathBuf> = Vec::new();
+    let mut parse_opts = true;
+    for arg in args.iter().skip(1) {
+        if !parse_opts {
+            cli_paths.push(PathBuf::from(arg));
+            continue;
+        }
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return;
+            }
+            "-V" | "--version" => {
+                print_version();
+                return;
+            }
+            "--" => parse_opts = false,
+            other if other.starts_with('-') && other.len() > 1 => {
+                eprintln!("Unknown option: {other}");
+                eprintln!("Run 'mark --help' for usage.");
+                std::process::exit(2);
+            }
+            path => cli_paths.push(PathBuf::from(path)),
+        }
+    }
     let initial_docs: Vec<(String, Option<PathBuf>)> = if cli_paths.is_empty() {
         vec![(WELCOME_MARKDOWN.to_string(), None)]
     } else {
