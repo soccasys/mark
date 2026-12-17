@@ -10,8 +10,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use mark::export::{
-    DocxExportOptions, DocxMathMode, PdfExportOptions, export_markdown_to_docx_file,
-    export_markdown_to_pdf_file,
+    DocxExportOptions, DocxMathMode, PdfExportOptions, export_docx_starter_template_file,
+    export_markdown_to_docx_file, export_markdown_to_pdf_file,
 };
 use mark::lint::lint_markdown_files;
 use mark::ui::workspace::Quit;
@@ -33,6 +33,7 @@ USAGE:
     mark --check [OPTIONS] <FILE>...
     mark --export-pdf [OPTIONS] <INPUT.md> [OUTPUT.pdf]
     mark --export-docx [OPTIONS] <INPUT.md> [OUTPUT.docx]
+    mark --export-docx-template [OUTPUT.docx]
 
 MODES:
     [FILE]...                   Launch the GUI editor (opens welcome showcase if omitted)
@@ -40,10 +41,11 @@ MODES:
                                 local links, anchors, and images
     --export-pdf                Export a Markdown file to a vector PDF via Typst
     --export-docx               Export a Markdown file to Microsoft Word (.docx)
+    --export-docx-template      Write a starter .docx reference template for customization
 
 GENERAL OPTIONS:
     -h, --help                  Print this help message (or mode-specific help when
-                                combined with --check, --export-pdf, or --export-docx)
+                                combined with a mode flag)
     -V, --version               Print version information
 
 CHECK OPTIONS (mark --check / --lint):
@@ -54,6 +56,8 @@ EXPORT OPTIONS (mark --export-pdf / --export-docx):
     --toc                       Include a Table of Contents
     --toc-depth <1-6>           Maximum heading depth in the Table of Contents (default: 3)
     --toc-pagebreak             Insert a page break after the Table of Contents (implies --toc)
+    --template <FILE>           (--export-docx) Style output using a .docx/.dotx template
+                                (alias: --reference-doc; overrides front-matter docx_template)
     --math-omml                 (--export-docx) Emit native Office Math equations (default)
     --math-images               (--export-docx) Render math as high-DPI PNG images
 
@@ -65,7 +69,9 @@ EXAMPLES:
     mark --export-pdf paper.md
     mark --export-pdf --toc --toc-depth 2 --toc-pagebreak paper.md out/paper.pdf
     mark --export-docx --toc paper.md
-    mark --export-docx --math-images paper.md out/paper.docx",
+    mark --export-docx --template corp.dotx paper.md out/paper.docx
+    mark --export-docx --math-images paper.md out/paper.docx
+    mark --export-docx-template corp-template.docx",
         env!("CARGO_PKG_VERSION"),
         env!("CARGO_PKG_DESCRIPTION"),
     );
@@ -116,11 +122,30 @@ Export a Markdown + LaTeX + Mermaid document to Microsoft Word (.docx).
 If OUTPUT.docx is omitted, writes next to INPUT.md with a .docx extension.
 
 Options:
-    --toc               Include a Table of Contents
-    --toc-depth <1-6>   Maximum heading depth in the Table of Contents (default: 3)
-    --toc-pagebreak     Insert a page break after the Table of Contents (implies --toc)
-    --math-omml         Emit native editable Office Math (OMML) equations (default)
-    --math-images       Render math as high-DPI PNG images instead of OMML
+    --template <FILE>       Style output with a .docx or .dotx corporate template
+                            (overrides front-matter `docx_template:`)
+    --reference-doc <FILE>  Alias for --template
+    --toc                   Include a Table of Contents
+    --toc-depth <1-6>       Maximum heading depth in the Table of Contents (default: 3)
+    --toc-pagebreak         Insert a page break after the Table of Contents (implies --toc)
+    --math-omml             Emit native editable Office Math (OMML) equations (default)
+    --math-images           Render math as high-DPI PNG images instead of OMML
+    -h, --help              Print this help message"
+    );
+}
+
+fn print_export_docx_template_help() {
+    println!(
+        "\
+Usage: mark --export-docx-template [OUTPUT.docx]
+
+Write a starter Word (.docx) reference template containing samples of every semantic
+style used by Mark. Open it in Microsoft Word or LibreOffice to customize fonts,
+heading styles, margins, headers, and footers, then pass it to `--export-docx --template`.
+
+If OUTPUT.docx is omitted, writes `mark-template.docx` in the current directory.
+
+Options:
     -h, --help          Print this help message"
     );
 }
@@ -296,12 +321,57 @@ fn main() {
         }
     }
 
-    // Headless CLI mode: `mark --export-docx [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]`
+    // Headless CLI mode: `mark --export-docx-template [output.docx]`
+    if args.get(1).map(|s| s.as_str()) == Some("--export-docx-template") {
+        let mut positional = Vec::new();
+        let mut parse_opts = true;
+        for arg in args.iter().skip(2) {
+            if !parse_opts {
+                positional.push(arg.clone());
+                continue;
+            }
+            match arg.as_str() {
+                "-h" | "--help" => {
+                    print_export_docx_template_help();
+                    return;
+                }
+                "--" => parse_opts = false,
+                other if other.starts_with('-') && other.len() > 1 => {
+                    eprintln!("Unknown option: {other}");
+                    eprintln!("Usage: mark --export-docx-template [output.docx]");
+                    eprintln!("Run 'mark --export-docx-template --help' for more information.");
+                    std::process::exit(2);
+                }
+                other => positional.push(other.to_string()),
+            }
+        }
+        let output_path = positional
+            .first()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("mark-template.docx"));
+        match export_docx_starter_template_file(&output_path) {
+            Ok(bytes) => {
+                println!(
+                    "Exported starter DOCX template {} ({:.1} KB)",
+                    output_path.display(),
+                    bytes as f64 / 1024.0
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("Starter DOCX template export failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // Headless CLI mode: `mark --export-docx [--template <file>] [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]`
     if args.get(1).map(|s| s.as_str()) == Some("--export-docx") {
         let mut include_toc = false;
         let mut toc_depth: u8 = 3;
         let mut toc_page_break = false;
         let mut math_mode = DocxMathMode::Omml;
+        let mut template_path: Option<PathBuf> = None;
         let mut positional = Vec::new();
         let mut parse_opts = true;
 
@@ -318,6 +388,32 @@ fn main() {
                     return;
                 }
                 "--" => parse_opts = false,
+                "--template" | "--reference-doc" => {
+                    let flag = args[i].as_str();
+                    i += 1;
+                    if let Some(val) = args.get(i) {
+                        template_path = Some(PathBuf::from(val));
+                    } else {
+                        eprintln!("Expected a .docx or .dotx file path after {flag}");
+                        std::process::exit(2);
+                    }
+                }
+                other if other.starts_with("--template=") => {
+                    let raw = &other["--template=".len()..];
+                    if raw.is_empty() {
+                        eprintln!("Expected a .docx or .dotx file path for --template");
+                        std::process::exit(2);
+                    }
+                    template_path = Some(PathBuf::from(raw));
+                }
+                other if other.starts_with("--reference-doc=") => {
+                    let raw = &other["--reference-doc=".len()..];
+                    if raw.is_empty() {
+                        eprintln!("Expected a .docx or .dotx file path for --reference-doc");
+                        std::process::exit(2);
+                    }
+                    template_path = Some(PathBuf::from(raw));
+                }
                 "--toc" => include_toc = true,
                 "--toc-pagebreak" => {
                     include_toc = true;
@@ -346,7 +442,7 @@ fn main() {
                 other if other.starts_with('-') && other.len() > 1 => {
                     eprintln!("Unknown option: {other}");
                     eprintln!(
-                        "Usage: mark --export-docx [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]"
+                        "Usage: mark --export-docx [--template FILE] [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]"
                     );
                     eprintln!("Run 'mark --export-docx --help' for more information.");
                     std::process::exit(2);
@@ -358,7 +454,7 @@ fn main() {
 
         let Some(input_arg) = positional.first() else {
             eprintln!(
-                "Usage: mark --export-docx [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]"
+                "Usage: mark --export-docx [--template FILE] [--toc] [--toc-depth N] [--toc-pagebreak] [--math-images] <input.md> [output.docx]"
             );
             eprintln!("Run 'mark --export-docx --help' for more information.");
             std::process::exit(2);
@@ -387,6 +483,7 @@ fn main() {
             toc_depth,
             toc_page_break,
             math_mode,
+            template_path,
             ..Default::default()
         };
 

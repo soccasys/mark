@@ -64,6 +64,7 @@ mark --version     # or: mark -V
 mark --check --help
 mark --export-pdf --help
 mark --export-docx --help
+mark --export-docx-template --help
 ```
 
 ### Launching the Editor
@@ -131,12 +132,21 @@ mark --export-docx paper.md
 # Export to a custom path with a Table of Contents
 mark --export-docx --toc --toc-depth 3 samples/welcome.md out/welcome.docx
 
+# Style the exported Word document using an existing corporate .docx or .dotx template
+mark --export-docx --template templates/corporate.dotx paper.md out/paper.docx
+mark --export-docx --reference-doc templates/corporate.docx paper.md out/paper.docx
+
+# Generate a starter .docx reference template to customize in Word or LibreOffice
+mark --export-docx-template corp-template.docx
+
 # Render equations as high-DPI PNG images instead of Office Math (for maximum viewer compatibility)
 mark --export-docx --math-images samples/welcome.md out/welcome_img_math.docx
 
 # Explicitly request native Office Math with a TOC page break
 mark --export-docx --math-omml --toc-pagebreak paper.md out/paper.docx
 ```
+
+When using a `.docx`/`.dotx` template (via `--template` / `--reference-doc` or `docx_template:` in YAML front-matter), the template controls fonts, styles, theme, page size/margins, and headers/footers (including logos and fields), while front-matter populates Word document properties (`Title`, `Subject`, `Author`, `Description`) and controls structure (`title_page`, `toc`, `number_sections`). Missing or invalid template paths fail the export with an error and are flagged by `mark --check`.
 
 ## Keyboard Shortcuts
 
@@ -205,6 +215,7 @@ All keys are optional and accept either `snake_case` or `kebab-case` (unknown ke
 | `justify` | `true` / `false` | Justify body paragraphs in exported PDF and DOCX documents (default `true`; headings and table cells stay left-aligned). |
 | `number_sections` | `true` / `false` | Hierarchical `1`, `1.1`, `1.1.1` section numbering (leaves a single leading document `# H1` title unnumbered). |
 | `toc`, `toc_depth`, `toc_page_break` | `true`/`false`, `1`–`6` | Enable clickable Table of Contents, heading depth (default `3`), and optional page break after TOC. Explicit CLI flags override front-matter. |
+| `docx_template` | `templates/corp.dotx` | Path (relative to the `.md` file or absolute) to a `.docx`/`.dotx` reference template used for DOCX exports from both CLI and GUI (`--template` on CLI overrides it; validated by `mark --check`). |
 
 ## Documentation
 

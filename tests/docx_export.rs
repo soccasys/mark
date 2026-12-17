@@ -1,15 +1,17 @@
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 
 use image::{ImageBuffer, Rgba};
 use mark::export::docx::omml::latex_to_omml;
 use mark::export::docx::style::{DocxStyleMap, DocxTemplate, PageLayout};
 use mark::export::{
-    DocxExportOptions, DocxMathMode, export_markdown_to_docx, export_markdown_to_docx_file,
+    DocxExportError, DocxExportOptions, DocxMathMode, export_docx_starter_template_file,
+    export_markdown_to_docx, export_markdown_to_docx_file,
 };
 use tempfile::tempdir;
-use zip::ZipArchive;
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 fn read_zip_entries(bytes: &[u8]) -> (HashSet<String>, std::collections::HashMap<String, Vec<u8>>) {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("valid ZIP archive");
@@ -319,5 +321,407 @@ fn exports_samples_diagrams_showcase_to_docx() {
     assert!(
         svg_count >= 9,
         "expected >= 9 dual-embedded Mermaid SVGs in diagrams.docx, got {svg_count}"
+    );
+}
+
+fn assert_all_xml_parts_well_formed(contents: &std::collections::HashMap<String, Vec<u8>>) {
+    for (name, bytes) in contents {
+        if name.ends_with(".xml") || name.ends_with(".rels") {
+            let text = std::str::from_utf8(bytes)
+                .unwrap_or_else(|e| panic!("non-UTF8 XML part `{name}`: {e}"));
+            roxmltree::Document::parse(text)
+                .unwrap_or_else(|e| panic!("malformed XML in `{name}`: {e}\n{text}"));
+        }
+    }
+}
+
+fn build_synthetic_corporate_dotx() -> Vec<u8> {
+    let cursor = Cursor::new(Vec::new());
+    let mut zip = ZipWriter::new(cursor);
+    let opts = SimpleFileOptions::default();
+
+    let mut add = |path: &str, data: &[u8]| {
+        zip.start_file(path, opts).unwrap();
+        zip.write_all(data).unwrap();
+    };
+
+    add(
+        "[Content_Types].xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
+  <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
+  <Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
+  <Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
+  <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
+  <Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/>
+  <Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
+</Types>"#,
+    );
+
+    add(
+        "_rels/.rels",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#,
+    );
+
+    add(
+        "word/_rels/document.xml.rels",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
+  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+  <Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/>
+  <Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+  <Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/>
+</Relationships>"#,
+    );
+
+    add(
+        "word/document.xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:body>
+    <w:p><w:r><w:t>TEMPLATE PLACEHOLDER BODY THAT MUST BE IGNORED</w:t></w:r></w:p>
+    <w:sectPr>
+      <w:headerReference w:type="default" r:id="rId5"/>
+      <w:headerReference w:type="first" r:id="rId6"/>
+      <w:footerReference w:type="default" r:id="rId7"/>
+      <w:pgSz w:w="12240" w:h="15840"/>
+      <w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="500" w:footer="400" w:gutter="0"/>
+      <w:cols w:space="720"/>
+      <w:titlePg/>
+      <w:docGrid w:linePitch="360"/>
+    </w:sectPr>
+  </w:body>
+</w:document>"#,
+    );
+
+    add(
+        "word/header1.xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:p><w:r><w:t>ACME CORP RUNNING HEADER</w:t></w:r></w:p>
+</w:hdr>"#,
+    );
+
+    add(
+        "word/_rels/header1.xml.rels",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>
+</Relationships>"#,
+    );
+
+    // 2x2 logo PNG inside template header.
+    let mut logo_png = Vec::new();
+    let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(2, 2, Rgba([10, 20, 30, 255]));
+    img.write_to(&mut Cursor::new(&mut logo_png), image::ImageFormat::Png)
+        .unwrap();
+    add("word/media/image1.png", &logo_png);
+
+    add(
+        "word/header2.xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p><w:r><w:t>ACME FIRST PAGE LETTERHEAD</w:t></w:r></w:p>
+</w:hdr>"#,
+    );
+
+    add(
+        "word/footer1.xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p><w:pPr><w:pStyle w:val="a5"/></w:pPr><w:r><w:t>ACME CONFIDENTIAL FOOTER</w:t></w:r></w:p>
+</w:ftr>"#,
+    );
+
+    // Localized / short styleIds (`a`, `1`, `2`, `aa`, `a5`) with canonical `<w:name>`.
+    // `heading 1` has built-in `<w:numPr>` automatic chapter numbering.
+    add(
+        "word/styles.xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault>
+      <w:rPr>
+        <w:rFonts w:ascii="Century Gothic" w:hAnsi="Century Gothic"/>
+        <w:sz w:val="22"/>
+      </w:rPr>
+    </w:rPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="a">
+    <w:name w:val="Normal"/>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="1">
+    <w:name w:val="heading 1"/>
+    <w:basedOn w:val="a"/>
+    <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="32"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="2">
+    <w:name w:val="heading 2"/>
+    <w:basedOn w:val="a"/>
+    <w:pPr><w:outlineLvl w:val="1"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="26"/></w:rPr>
+  </w:style>
+  <w:style w:type="table" w:styleId="aa">
+    <w:name w:val="Table Grid"/>
+    <w:tblStylePr w:type="firstRow">
+      <w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="1E3A8A"/></w:tcPr>
+    </w:tblStylePr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="a5">
+    <w:name w:val="footer"/>
+    <w:basedOn w:val="a"/>
+  </w:style>
+</w:styles>"#,
+    );
+
+    add(
+        "word/numbering.xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+  <w:abstractNum w:abstractNumId="3"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="-"/></w:lvl></w:abstractNum>
+  <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+  <w:num w:numId="4"><w:abstractNumId w:val="3"/></w:num>
+</w:numbering>"#,
+    );
+
+    add(
+        "word/settings.xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:evenAndOddHeaders/>
+  <w:endnotePr><w:endnote w:id="-1"/><w:endnote w:id="0"/></w:endnotePr>
+</w:settings>"#,
+    );
+
+    add(
+        "word/fontTable.xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:font w:name="Century Gothic"/>
+</w:fonts>"#,
+    );
+
+    add(
+        "word/theme/theme1.xml",
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="AcmeTheme">
+  <a:themeElements/>
+</a:theme>"#,
+    );
+
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn starter_docx_template_roundtrips_cleanly() {
+    let dir = tempdir().unwrap();
+    let tpl_path = dir.path().join("mark-template.docx");
+    let len = export_docx_starter_template_file(&tpl_path).expect("starter template export");
+    assert!(len > 5_000);
+
+    let tpl = DocxTemplate::from_file(&tpl_path).expect("load starter template");
+    assert!(tpl.is_custom_template);
+    assert!(tpl.custom_table_style);
+    assert!(!tpl.headers_footers.is_empty());
+
+    let md = include_str!("../samples/welcome.md");
+    let opts = DocxExportOptions {
+        template_path: Some(tpl_path),
+        ..Default::default()
+    };
+    let bytes = export_markdown_to_docx(md, &opts).expect("export via starter template");
+    let (_, contents) = read_zip_entries(&bytes);
+    assert_all_xml_parts_well_formed(&contents);
+}
+
+#[test]
+fn external_dotx_template_honors_localized_styles_media_and_precedence_1a_2a() {
+    let dir = tempdir().unwrap();
+    let tpl_path = dir.path().join("corp.dotx");
+    fs::write(&tpl_path, build_synthetic_corporate_dotx()).unwrap();
+
+    // Front-matter specifies A4, 3cm margin, header, footer, and number_sections: true.
+    // Precedence 1A & 2A: template owns headers/footers, US-Letter/720-twip geometry,
+    // and suppresses duplicate literal section numbering because template heading 1 has numPr.
+    let md = r#"---
+title: Flight Control Spec
+subtitle: GNC Subsystem
+author: Alice Engineer
+paper: a4
+margin: 3cm
+header: Should Not Overwrite Template Header
+footer: Should Not Overwrite Template Footer
+number_sections: true
+---
+
+# Architecture
+
+Body with `inline_code`.
+
+## Subsystem Details
+
+### Deep Heading
+
+> Important note.
+
+- Bullet one
+- Bullet two
+
+1. Step one
+2. Step two
+
+```rust
+let x = 42;
+```
+
+| Signal | Unit |
+| --- | --- |
+| Pitch | rad |
+
+```mermaid
+flowchart LR
+    A[Sensor] --> B[Filter]
+```
+"#;
+
+    let opts = DocxExportOptions {
+        base_dir: Some(dir.path().to_path_buf()),
+        template_path: Some(tpl_path),
+        ..Default::default()
+    };
+    let bytes = export_markdown_to_docx(md, &opts).expect("export with synthetic dotx");
+    let (names, contents) = read_zip_entries(&bytes);
+    assert_all_xml_parts_well_formed(&contents);
+
+    // 1. Output is a document, not a `.dotx` template content type, and has no duplicate Default exts.
+    let ct_xml = entry_text(&contents, "[Content_Types].xml");
+    assert!(ct_xml.contains("wordprocessingml.document.main+xml"));
+    assert!(!ct_xml.contains("wordprocessingml.template.main+xml"));
+    assert_eq!(
+        ct_xml.matches("Extension=\"png\"").count(),
+        1,
+        "must not emit duplicate Default png content type"
+    );
+
+    // 2. Template body discarded; localized styleIds matched via canonical <w:name>.
+    let doc_xml = entry_text(&contents, "word/document.xml");
+    assert!(!doc_xml.contains("TEMPLATE PLACEHOLDER BODY"));
+    assert!(doc_xml.contains("w:pStyle w:val=\"1\""));
+    assert!(doc_xml.contains("w:pStyle w:val=\"2\""));
+    assert!(doc_xml.contains("w:pStyle w:val=\"a\""));
+    assert!(doc_xml.contains("w:tblStyle w:val=\"aa\""));
+    // Template table style defines firstRow -> do not hardcode Mark's F1F5F9 header shading.
+    assert!(!doc_xml.contains("w:fill=\"F1F5F9\""));
+    // Template US Letter (12240 x 15840) and 720 twip margins win over front-matter A4/3cm (2A).
+    assert!(doc_xml.contains("w:w=\"12240\" w:h=\"15840\""));
+    assert!(doc_xml.contains("w:top=\"720\""));
+    assert!(doc_xml.contains("<w:titlePg/>"));
+    assert!(doc_xml.contains("w:type=\"first\""));
+    // Duplicate literal "1 Subsystem Details" suppressed because template Heading 1 has <w:numPr>.
+    assert!(!doc_xml.contains(">1 Subsystem Details<"));
+
+    // 3. Missing styles injected based on template Normal (`a`), not hardcoded `Normal`.
+    let styles_xml = entry_text(&contents, "word/styles.xml");
+    assert!(styles_xml.contains("w:styleId=\"Heading3\""));
+    assert!(styles_xml.contains("w:styleId=\"CodeBlock\""));
+    assert!(styles_xml.contains("w:styleId=\"InlineCode\""));
+    assert!(styles_xml.contains("<w:basedOn w:val=\"a\"/>"));
+
+    // 4. Template headers, footer, header rels, header logo, and fontTable preserved verbatim (1A).
+    assert!(entry_text(&contents, "word/header1.xml").contains("ACME CORP RUNNING HEADER"));
+    assert!(entry_text(&contents, "word/header2.xml").contains("ACME FIRST PAGE LETTERHEAD"));
+    assert!(entry_text(&contents, "word/footer1.xml").contains("ACME CONFIDENTIAL FOOTER"));
+    assert!(names.contains("word/_rels/header1.xml.rels"));
+    assert!(names.contains("word/media/image1.png"));
+    assert!(names.contains("word/fontTable.xml"));
+    // Mark's Mermaid media uses non-colliding `mark_image*` prefix.
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("word/media/mark_image") && n.ends_with(".svg")),
+        "expected non-colliding mark_image*.svg alongside template media/image1.png"
+    );
+
+    // 5. Core metadata populated from front-matter for Word DOCPROPERTY / Quick Parts.
+    let core_xml = entry_text(&contents, "docProps/core.xml");
+    assert!(core_xml.contains("Flight Control Spec"));
+    assert!(core_xml.contains("Alice Engineer"));
+
+    // 6. Numbering XML has new abstractNum before first num, with non-colliding IDs (>3 / >4).
+    let num_xml = entry_text(&contents, "word/numbering.xml");
+    assert!(num_xml.contains("w:abstractNumId=\"4\""));
+    assert!(num_xml.contains("w:abstractNumId=\"5\""));
+    assert!(num_xml.contains("w:numId=\"5\""));
+    assert!(num_xml.contains("w:numId=\"6\""));
+    let last_abs = num_xml.rfind("</w:abstractNum>").unwrap();
+    let first_num = num_xml.find("<w:num ").unwrap();
+    assert!(
+        last_abs < first_num,
+        "all <w:abstractNum> must precede <w:num> in numbering.xml"
+    );
+
+    // 7. Settings preserved `<w:evenAndOddHeaders/>`, stripped `<w:endnotePr>`, added `updateFields` & `mathPr`.
+    let settings_xml = entry_text(&contents, "word/settings.xml");
+    assert!(settings_xml.contains("<w:evenAndOddHeaders/>"));
+    assert!(!settings_xml.contains("endnotePr"));
+    assert!(settings_xml.contains("<w:updateFields w:val=\"true\"/>"));
+    assert!(settings_xml.contains("<m:mathPr>"));
+}
+
+#[test]
+fn frontmatter_docx_template_resolves_relative_and_errors_when_missing() {
+    let dir = tempdir().unwrap();
+    let tpl_dir = dir.path().join("templates");
+    fs::create_dir_all(&tpl_dir).unwrap();
+    let tpl_path = tpl_dir.join("corp.dotx");
+    fs::write(&tpl_path, build_synthetic_corporate_dotx()).unwrap();
+
+    // Valid relative `docx_template:` in YAML front-matter.
+    let md_ok = "---\ntitle: Spec\ndocx_template: templates/corp.dotx\n---\n\n# Hello\n";
+    let opts = DocxExportOptions {
+        base_dir: Some(dir.path().to_path_buf()),
+        ..Default::default()
+    };
+    let bytes = export_markdown_to_docx(md_ok, &opts).expect("front-matter template should load");
+    let (_, contents) = read_zip_entries(&bytes);
+    assert!(entry_text(&contents, "word/footer1.xml").contains("ACME CONFIDENTIAL FOOTER"));
+
+    // Missing front-matter template must fail loudly (no silent fallback).
+    let md_missing = "---\ndocx_template: templates/does-not-exist.dotx\n---\n\n# Hello\n";
+    let err = export_markdown_to_docx(md_missing, &opts).unwrap_err();
+    assert!(
+        matches!(err, DocxExportError::Template(_)),
+        "expected Template error for missing front-matter template, got {err:?}"
+    );
+
+    // Corrupt template file must fail loudly.
+    let corrupt_path = tpl_dir.join("corrupt.docx");
+    fs::write(&corrupt_path, b"not a zip archive").unwrap();
+    let opts_corrupt = DocxExportOptions {
+        template_path: Some(corrupt_path),
+        ..Default::default()
+    };
+    let err_corrupt = export_markdown_to_docx("# Hello\n", &opts_corrupt).unwrap_err();
+    assert!(
+        matches!(err_corrupt, DocxExportError::Template(_)),
+        "expected Template error for corrupt archive, got {err_corrupt:?}"
     );
 }

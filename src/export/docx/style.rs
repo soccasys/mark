@@ -160,6 +160,54 @@ impl Default for DocxStyleMap {
     }
 }
 
+/// Header or footer placement type inside `<w:sectPr>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderFooterKind {
+    Default,
+    First,
+    Even,
+}
+
+impl HeaderFooterKind {
+    pub fn as_ooxml_type(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::First => "first",
+            Self::Even => "even",
+        }
+    }
+}
+
+/// A verbatim header or footer XML part carried over from a `.docx`/`.dotx` template.
+#[derive(Debug, Clone)]
+pub struct TemplateHeaderFooter {
+    /// `true` for a header (`<w:headerReference>`), `false` for a footer (`<w:footerReference>`).
+    pub is_header: bool,
+    pub kind: HeaderFooterKind,
+    /// Target path relative to `word/`, e.g. `"header1.xml"` or `"footer1.xml"`.
+    pub target: String,
+    pub xml: String,
+}
+
+/// Additional verbatim part copied from a template (header/footer `.rels`, embedded logos,
+/// `word/fontTable.xml`, embedded fonts, theme `.rels`, etc.).
+#[derive(Debug, Clone)]
+pub struct ExtraPackagePart {
+    /// Full archive path inside the `.docx` ZIP, e.g. `"word/media/image1.png"`.
+    pub zip_path: String,
+    pub bytes: Vec<u8>,
+    /// Optional explicit `<Override PartName="/..." ContentType="..."/>` for `[Content_Types].xml`.
+    pub content_type_override: Option<String>,
+}
+
+/// Additional relationship to register in `word/_rels/document.xml.rels` (e.g. `fontTable.xml`).
+#[derive(Debug, Clone)]
+pub struct ExtraDocumentRel {
+    pub rel_type: String,
+    pub target: String,
+    pub external: bool,
+}
+
 /// Complete style package embedded into a generated `.docx` archive.
 #[derive(Debug, Clone)]
 pub struct DocxTemplate {
@@ -168,6 +216,36 @@ pub struct DocxTemplate {
     pub styles_xml: String,
     pub numbering_xml: String,
     pub theme_xml: String,
+    /// Optional template `word/settings.xml`. When `None`, Mark generates its default settings.
+    pub settings_xml: Option<String>,
+    /// Extra `<w:sectPr>` inner XML fragments preserved from the template before `<w:titlePg/>`
+    /// (`paperSrc`, `pgBorders`, `lnNumType`, `pgNumType`, `cols`, `formProt`, `vAlign`, `noEndnote`).
+    pub extra_sect_pr_xml: String,
+    /// Extra `<w:sectPr>` inner XML fragments preserved after `<w:titlePg/>`
+    /// (`textDirection`, `bidi`, `rtlGutter`, `docGrid`).
+    pub extra_sect_pr_tail_xml: String,
+    /// Whether the template's `<w:sectPr>` enabled `<w:titlePg/>` (separate first-page header/footer).
+    pub template_different_first_page: bool,
+    /// Optional page orientation attribute (`Some("landscape")` for landscape pages).
+    pub page_orient: Option<String>,
+    /// Verbatim header and footer parts preserved from the template.
+    pub headers_footers: Vec<TemplateHeaderFooter>,
+    /// Additional verbatim ZIP parts needed by template headers/footers, fonts, or themes.
+    pub extra_parts: Vec<ExtraPackagePart>,
+    /// Additional document-level relationships (e.g. `fontTable.xml`) copied from the template.
+    pub extra_doc_rels: Vec<ExtraDocumentRel>,
+    /// Additional `<Default Extension="..." ContentType="..."/>` entries needed by `extra_parts`.
+    pub extra_content_type_defaults: Vec<(String, String)>,
+    /// `true` when loaded from an external `.docx`/`.dotx` file via [`DocxTemplate::from_file`].
+    pub is_custom_template: bool,
+    /// `true` when the template supplies its own styled table definition (suppresses Mark's
+    /// hardcoded header-row fill shading so the template's table style controls header colors).
+    pub custom_table_style: bool,
+    /// `true` when any matched heading style in the template already carries `<w:numPr>`
+    /// automatic outline numbering (prevents duplicate literal `"1.1 "` prefixes).
+    pub headings_have_numbering: bool,
+    /// Base body font size in points detected from the template's `styles.xml`.
+    pub detected_font_size_pt: Option<f32>,
 }
 
 impl DocxTemplate {
@@ -184,6 +262,19 @@ impl DocxTemplate {
             styles_xml,
             numbering_xml,
             theme_xml,
+            settings_xml: None,
+            extra_sect_pr_xml: String::new(),
+            extra_sect_pr_tail_xml: String::new(),
+            template_different_first_page: false,
+            page_orient: None,
+            headers_footers: Vec::new(),
+            extra_parts: Vec::new(),
+            extra_doc_rels: Vec::new(),
+            extra_content_type_defaults: Vec::new(),
+            is_custom_template: false,
+            custom_table_style: false,
+            headings_have_numbering: false,
+            detected_font_size_pt: None,
         }
     }
 }
@@ -581,18 +672,21 @@ fn build_default_styles_xml(font_size_pt: f32, justify: bool) -> String {
     )
 }
 
-fn build_default_numbering_xml() -> String {
-    let mut xml = String::from(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:abstractNum w:abstractNumId="0">
+pub(crate) fn build_mark_numbering_fragments(
+    bullet_abs_id: u32,
+    ordered_abs_id: u32,
+    bullet_num_id: u32,
+    ordered_num_id: u32,
+) -> (String, String) {
+    let mut abs_xml = format!(
+        r#"  <w:abstractNum w:abstractNumId="{bullet_abs_id}">
     <w:multiLevelType w:val="hybridMultilevel"/>
-"#,
+"#
     );
     let bullets = ["•", "◦", "▪", "•", "◦", "▪", "•", "◦", "▪"];
     for (lvl, ch) in bullets.iter().enumerate() {
         let left = 540 + (lvl as u32) * 360;
-        xml.push_str(&format!(
+        abs_xml.push_str(&format!(
             r#"    <w:lvl w:ilvl="{lvl}">
       <w:start w:val="1"/>
       <w:numFmt w:val="bullet"/>
@@ -601,19 +695,16 @@ fn build_default_numbering_xml() -> String {
       <w:pPr>
         <w:ind w:left="{left}" w:hanging="280"/>
       </w:pPr>
-      <w:rPr>
-        <w:rFonts w:ascii="Open Sans" w:hAnsi="Open Sans"/>
-      </w:rPr>
     </w:lvl>
 "#
         ));
     }
-    xml.push_str(
+    abs_xml.push_str(&format!(
         r#"  </w:abstractNum>
-  <w:abstractNum w:abstractNumId="1">
+  <w:abstractNum w:abstractNumId="{ordered_abs_id}">
     <w:multiLevelType w:val="hybridMultilevel"/>
-"#,
-    );
+"#
+    ));
     let fmts = [
         ("decimal", "%1."),
         ("lowerLetter", "%2."),
@@ -627,7 +718,7 @@ fn build_default_numbering_xml() -> String {
     ];
     for (lvl, (fmt, text)) in fmts.iter().enumerate() {
         let left = 540 + (lvl as u32) * 360;
-        xml.push_str(&format!(
+        abs_xml.push_str(&format!(
             r#"    <w:lvl w:ilvl="{lvl}">
       <w:start w:val="1"/>
       <w:numFmt w:val="{fmt}"/>
@@ -640,21 +731,32 @@ fn build_default_numbering_xml() -> String {
 "#
         ));
     }
-    xml.push_str(
-        r#"  </w:abstractNum>
-  <w:num w:numId="1">
-    <w:abstractNumId w:val="0"/>
+    abs_xml.push_str("  </w:abstractNum>\n");
+
+    let num_xml = format!(
+        r#"  <w:num w:numId="{bullet_num_id}">
+    <w:abstractNumId w:val="{bullet_abs_id}"/>
   </w:num>
-  <w:num w:numId="2">
-    <w:abstractNumId w:val="1"/>
+  <w:num w:numId="{ordered_num_id}">
+    <w:abstractNumId w:val="{ordered_abs_id}"/>
   </w:num>
-</w:numbering>
-"#,
+"#
     );
-    xml
+
+    (abs_xml, num_xml)
 }
 
-fn build_default_theme_xml() -> String {
+pub(crate) fn build_default_numbering_xml() -> String {
+    let (abs_xml, num_xml) = build_mark_numbering_fragments(0, 1, 1, 2);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+{abs_xml}{num_xml}</w:numbering>
+"#
+    )
+}
+
+pub(crate) fn build_default_theme_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Mark">
   <a:themeElements>

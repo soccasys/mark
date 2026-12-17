@@ -3691,6 +3691,7 @@ dependencies = [
  "resvg 0.47.0",
  "rfd",
  "ropey",
+ "roxmltree",
  "serde_json",
  "smallvec",
  "syntect",

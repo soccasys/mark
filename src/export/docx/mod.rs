@@ -11,6 +11,7 @@ pub mod media;
 pub mod omml;
 pub mod ooxml;
 pub mod style;
+pub mod template;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -61,7 +62,11 @@ pub struct DocxExportOptions {
     pub toc_page_break: bool,
     /// Math rendering mode (native Office Math OMML vs high-DPI rendered images).
     pub math_mode: DocxMathMode,
-    /// Optional custom style/template package. When `None`, uses [`DocxTemplate::default_mark`].
+    /// Optional path to an external `.docx` or `.dotx` reference template.
+    /// Takes precedence over `docx_template:` in YAML front-matter.
+    pub template_path: Option<PathBuf>,
+    /// Optional pre-loaded style/template package. Takes precedence over `template_path`
+    /// and front-matter `docx_template:`. When all are `None`, uses [`DocxTemplate::default_mark`].
     pub template: Option<DocxTemplate>,
 }
 
@@ -76,6 +81,7 @@ impl Default for DocxExportOptions {
             toc_depth: 3,
             toc_page_break: false,
             math_mode: DocxMathMode::Omml,
+            template_path: None,
             template: None,
         }
     }
@@ -83,6 +89,7 @@ impl Default for DocxExportOptions {
 
 #[derive(Debug, Clone)]
 pub enum DocxExportError {
+    Template(String),
     Package(String),
     Io(String),
 }
@@ -90,6 +97,7 @@ pub enum DocxExportError {
 impl fmt::Display for DocxExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Template(msg) => write!(f, "DOCX template error: {msg}"),
             Self::Package(msg) => write!(f, "DOCX packaging error: {msg}"),
             Self::Io(msg) => write!(f, "File I/O error: {msg}"),
         }
@@ -134,10 +142,26 @@ pub fn export_markdown_to_docx(
         opts.toc_page_break || fm.as_ref().and_then(|f| f.toc_page_break).unwrap_or(false);
 
     let page_layout = PageLayout::from_paper_and_margin(effective_paper, effective_margin);
-    let template = opts
-        .template
-        .clone()
-        .unwrap_or_else(|| DocxTemplate::default_mark(effective_font_pt, effective_justify, page_layout));
+    let template = if let Some(tpl) = opts.template.clone() {
+        tpl
+    } else if let Some(ref tpl_path) = opts.template_path {
+        DocxTemplate::from_file(tpl_path).map_err(DocxExportError::Template)?
+    } else if let Some(ref fm_tpl) = fm.as_ref().and_then(|f| f.docx_template.as_ref()) {
+        let resolved = resolve_docx_template_path(fm_tpl, opts.base_dir.as_deref());
+        DocxTemplate::from_file(&resolved).map_err(DocxExportError::Template)?
+    } else {
+        DocxTemplate::default_mark(effective_font_pt, effective_justify, page_layout)
+    };
+
+    // Precedence (1A & 2A): when a custom template is active, it owns typography,
+    // page geometry, and headers/footers (if it defines any).
+    let effective_font_pt = if template.is_custom_template {
+        template.detected_font_size_pt.unwrap_or(effective_font_pt)
+    } else {
+        effective_font_pt
+    };
+    let effective_number_sections =
+        effective_number_sections && !template.headings_have_numbering;
 
     let doc_title = fm
         .as_ref()
@@ -153,10 +177,18 @@ pub fn export_markdown_to_docx(
         description: fm.as_ref().and_then(|f| f.version.clone()),
     };
 
+    let template_owns_hf = !template.headers_footers.is_empty();
     let mut pkg = DocxPackage::new(template, metadata);
 
-    // Configure running header & footer from front-matter.
-    configure_headers_and_footers(&mut pkg, fm.as_ref(), doc_title.as_deref());
+    // Configure running header & footer from front-matter only when the template
+    // does not supply its own headers/footers.
+    if template_owns_hf {
+        if fm.as_ref().and_then(|f| f.title_page).unwrap_or(false) {
+            pkg.different_first_page = true;
+        }
+    } else {
+        configure_headers_and_footers(&mut pkg, fm.as_ref(), doc_title.as_deref());
+    }
 
     let mut md_opts = Options::empty();
     md_opts.insert(Options::ENABLE_TABLES);
@@ -247,6 +279,30 @@ pub fn export_markdown_to_docx_file(
     let len = bytes.len();
     fs::write(output_path.as_ref(), &bytes).map_err(|e| DocxExportError::Io(e.to_string()))?;
     Ok(len)
+}
+
+/// Writes Mark's starter `.docx` reference template to disk, showcasing every semantic
+/// Word style used by Mark so users can customize it in Word or LibreOffice.
+pub fn export_docx_starter_template_file(
+    output_path: impl AsRef<Path>,
+) -> Result<usize, DocxExportError> {
+    let bytes = template::build_starter_docx_template_bytes().map_err(DocxExportError::Package)?;
+    let len = bytes.len();
+    fs::write(output_path.as_ref(), &bytes).map_err(|e| DocxExportError::Io(e.to_string()))?;
+    Ok(len)
+}
+
+/// Resolves a `docx_template:` path from YAML front-matter relative to `base_dir`.
+pub fn resolve_docx_template_path(raw: &str, base_dir: Option<&Path>) -> PathBuf {
+    let cleaned = raw.trim().strip_prefix("file://").unwrap_or(raw.trim());
+    let path = PathBuf::from(cleaned);
+    if path.is_absolute() {
+        path
+    } else if let Some(base) = base_dir {
+        base.join(path)
+    } else {
+        path
+    }
 }
 
 fn configure_headers_and_footers(
@@ -885,13 +941,14 @@ impl<'a> DocxEmitter<'a> {
         let cell_style = self.pkg.template.style_map.table_cell.clone();
 
         let mut xml = format!(
-            r#"<w:tbl><w:tblPr><w:tblStyle w:val="{tbl_style}"/><w:tblW w:w="{total_w}" w:type="dxa"/><w:tblLayout w:type="autofit"/></w:tblPr><w:tblGrid>"#
+            r#"<w:tbl><w:tblPr><w:tblStyle w:val="{tbl_style}"/><w:tblW w:w="{total_w}" w:type="dxa"/><w:tblLayout w:type="autofit"/><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>"#
         );
         for _ in 0..col_count {
             xml.push_str(&format!("<w:gridCol w:w=\"{col_w}\"/>"));
         }
         xml.push_str("</w:tblGrid>");
 
+        let shade_header_cells = !self.pkg.template.custom_table_style;
         for row in rows {
             xml.push_str("<w:tr>");
             if row.is_header {
@@ -906,7 +963,7 @@ impl<'a> DocxEmitter<'a> {
                     Alignment::Right => "right",
                     Alignment::Left | Alignment::None => "left",
                 };
-                let shd = if row.is_header {
+                let shd = if row.is_header && shade_header_cells {
                     "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F1F5F9\"/>"
                 } else {
                     ""

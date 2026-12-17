@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::diagram::validate_mermaid;
 use crate::editor::DocumentBuffer;
+use crate::export::docx::resolve_docx_template_path;
+use crate::export::docx::style::DocxTemplate;
 use crate::markdown::{
     InlineKind, ParsedDocument, ResolvedLink, VisualBlockKind, parse_markdown, percent_decode,
     resolve_link,
@@ -242,7 +244,8 @@ fn lint_markdown_str_with_cache(
 
     let mut diagnostics = Vec::new();
 
-    // 0. Report any validation warnings for known Mark front-matter keys.
+    // 0. Report any validation warnings for known Mark front-matter keys,
+    // and validate `docx_template:` path/archive integrity if present.
     if let Some(ref fm) = parsed.front_matter {
         for warn in &fm.warnings {
             let line_0 = warn.line_idx.min(buffer.line_count().saturating_sub(1));
@@ -256,6 +259,25 @@ fn lint_markdown_str_with_cache(
                 source: buffer.line_text(line_0),
                 highlight_span: None,
             });
+        }
+        if let Some(ref tpl_raw) = fm.docx_template {
+            let resolved = resolve_docx_template_path(tpl_raw, base_dir.as_deref());
+            if let Err(err) = DocxTemplate::from_file(&resolved) {
+                let line_0 = fm
+                    .docx_template_line
+                    .unwrap_or(0)
+                    .min(buffer.line_count().saturating_sub(1));
+                diagnostics.push(LintDiagnostic {
+                    file: file_path.to_path_buf(),
+                    line: line_0 + 1,
+                    col: 1,
+                    severity: LintSeverity::Error,
+                    category: LintCategory::FrontMatter,
+                    message: format!("invalid `docx_template`: {err}"),
+                    source: buffer.line_text(line_0),
+                    highlight_span: None,
+                });
+            }
         }
     }
 

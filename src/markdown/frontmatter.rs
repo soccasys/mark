@@ -59,6 +59,12 @@ pub struct FrontMatter {
     pub toc_depth: Option<u8>,
     pub toc_page_break: Option<bool>,
 
+    // Word DOCX template
+    /// Optional path to a `.docx` or `.dotx` reference template (resolved relative to the document).
+    pub docx_template: Option<String>,
+    /// 0-based line index of `docx_template:` in the document buffer (for diagnostics).
+    pub docx_template_line: Option<usize>,
+
     /// Validation warnings for known keys with malformed values.
     pub warnings: Vec<FrontMatterWarning>,
 }
@@ -309,6 +315,12 @@ pub fn parse_front_matter(source: &str) -> Option<FrontMatter> {
                 }),
                 None => {}
             },
+            "docx_template" => {
+                if !val.is_empty() {
+                    fm.docx_template = Some(val.to_string());
+                    fm.docx_template_line = Some(entry.line_idx);
+                }
+            }
             _ => {
                 // Unknown user keys (e.g. `tags`, `draft`, `layout`) are preserved cleanly with zero warnings.
             }
@@ -487,6 +499,7 @@ pub fn default_front_matter_template(suggested_title: Option<&str>) -> String {
          # number_sections: false\n\
          # toc: false\n\
          # title_page: false\n\
+         # docx_template: templates/corporate.docx\n\
          ---\n\n"
     )
 }

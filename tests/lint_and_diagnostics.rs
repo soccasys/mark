@@ -157,3 +157,30 @@ fn strict_mode_distinguishes_warnings_from_errors_and_welcome_sample_has_zero_er
         "expected zero math/mermaid errors in samples/welcome.md, got: {errors:?}"
     );
 }
+
+#[test]
+fn lint_validates_frontmatter_docx_template_path() {
+    let dir = tempdir().unwrap();
+    let tpl_path = dir.path().join("valid.docx");
+    mark::export::export_docx_starter_template_file(&tpl_path).unwrap();
+
+    let md_valid = dir.path().join("ok.md");
+    fs::write(&md_valid, "---\ndocx_template: valid.docx\n---\n\n# OK\n").unwrap();
+    let report_ok = lint_markdown_files(&[md_valid]).unwrap();
+    assert_eq!(report_ok.error_count(), 0);
+
+    let md_missing = dir.path().join("bad.md");
+    fs::write(
+        &md_missing,
+        "---\ndocx_template: missing.dotx\n---\n\n# Bad\n",
+    )
+    .unwrap();
+    let report_bad = lint_markdown_files(&[md_missing]).unwrap();
+    assert_eq!(report_bad.error_count(), 1);
+    assert!(report_bad.diagnostics.iter().any(|d| {
+        d.severity == LintSeverity::Error
+            && d.category == LintCategory::FrontMatter
+            && d.line == 2
+            && d.message.contains("docx_template")
+    }));
+}

@@ -3,7 +3,7 @@
 //! Collects relationships, media binaries, footnotes, headers/footers, and body XML,
 //! then writes a standards-compliant WordprocessingML ZIP archive in pure Rust.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Write};
 
 use zip::ZipWriter;
@@ -11,12 +11,13 @@ use zip::write::SimpleFileOptions;
 
 use crate::export::docx::media::PreparedImage;
 use crate::export::docx::omml::escape_xml;
-use crate::export::docx::style::{DocxTemplate, PageLayout};
+use crate::export::docx::style::{DocxTemplate, HeaderFooterKind, PageLayout};
+use crate::export::docx::template::merge_settings_xml;
 
 #[derive(Debug, Clone)]
 struct Relationship {
     id: String,
-    rel_type: &'static str,
+    rel_type: String,
     target: String,
     external: bool,
 }
@@ -101,15 +102,24 @@ impl DocxPackage {
         pkg.add_rel(REL_NUMBERING, "numbering.xml", false);
         pkg.add_rel(REL_SETTINGS, "settings.xml", false);
         pkg.add_rel(REL_THEME, "theme/theme1.xml", false);
+        let extra_doc_rels = pkg.template.extra_doc_rels.clone();
+        for rel in extra_doc_rels {
+            pkg.add_rel(rel.rel_type, rel.target, rel.external);
+        }
         pkg
     }
 
-    fn add_rel(&mut self, rel_type: &'static str, target: impl Into<String>, external: bool) -> String {
+    fn add_rel(
+        &mut self,
+        rel_type: impl Into<String>,
+        target: impl Into<String>,
+        external: bool,
+    ) -> String {
         let id = format!("rId{}", self.next_rel_id);
         self.next_rel_id += 1;
         self.relationships.push(Relationship {
             id: id.clone(),
-            rel_type,
+            rel_type: rel_type.into(),
             target: target.into(),
             external,
         });
@@ -135,9 +145,14 @@ impl DocxPackage {
     /// Registers a prepared image (and optional dual-embedded vector SVG) and returns
     /// an inline `<w:drawing>...</w:drawing>` OOXML element ready to drop inside a `<w:r>`.
     pub fn add_image_drawing(&mut self, img: PreparedImage) -> String {
+        let media_prefix = if self.template.is_custom_template {
+            "mark_image"
+        } else {
+            "image"
+        };
         let raster_idx = self.next_media_id;
         self.next_media_id += 1;
-        let raster_name = format!("image{raster_idx}.{}", img.raster_ext);
+        let raster_name = format!("{media_prefix}{raster_idx}.{}", img.raster_ext);
         let raster_rel = self.add_rel(REL_IMAGE, format!("media/{raster_name}"), false);
         self.media_exts.insert(img.raster_ext);
         self.media.push(MediaPart {
@@ -148,7 +163,7 @@ impl DocxPackage {
         let svg_ext_xml = if let Some(svg_bytes) = img.svg_bytes {
             let svg_idx = self.next_media_id;
             self.next_media_id += 1;
-            let svg_name = format!("image{svg_idx}.svg");
+            let svg_name = format!("{media_prefix}{svg_idx}.svg");
             let svg_rel = self.add_rel(REL_IMAGE, format!("media/{svg_name}"), false);
             self.media_exts.insert("svg");
             self.media.push(MediaPart {
@@ -175,31 +190,69 @@ impl DocxPackage {
 
     /// Serializes the complete OOXML `.docx` ZIP archive to bytes.
     pub fn into_zip_bytes(mut self) -> Result<Vec<u8>, String> {
-        let header_rid = if self.header_xml.is_some() {
-            Some(self.add_rel(REL_HEADER, "header1.xml", false))
+        let use_template_hf = !self.template.headers_footers.is_empty();
+        // (is_header, kind, rid, zip_path, xml)
+        let mut hf_entries: Vec<(bool, HeaderFooterKind, String, String, String)> = Vec::new();
+        let mut hf_rids_by_target: BTreeMap<(bool, String), String> = BTreeMap::new();
+
+        if use_template_hf {
+            let template_hfs = self.template.headers_footers.clone();
+            for hf in template_hfs {
+                let rel_type = if hf.is_header { REL_HEADER } else { REL_FOOTER };
+                let rid = if let Some(existing) =
+                    hf_rids_by_target.get(&(hf.is_header, hf.target.clone()))
+                {
+                    existing.clone()
+                } else {
+                    let id = self.add_rel(rel_type, hf.target.clone(), false);
+                    hf_rids_by_target.insert((hf.is_header, hf.target.clone()), id.clone());
+                    id
+                };
+                let zip_path = format!("word/{}", hf.target.trim_start_matches('/'));
+                hf_entries.push((hf.is_header, hf.kind, rid, zip_path, hf.xml));
+            }
         } else {
-            None
-        };
-        let footer_rid = if self.footer_xml.is_some() {
-            Some(self.add_rel(REL_FOOTER, "footer1.xml", false))
-        } else {
-            None
-        };
+            if let Some(hdr_xml) = self.header_xml.clone() {
+                let rid = self.add_rel(REL_HEADER, "header1.xml", false);
+                hf_entries.push((
+                    true,
+                    HeaderFooterKind::Default,
+                    rid,
+                    "word/header1.xml".to_string(),
+                    hdr_xml,
+                ));
+            }
+            if let Some(ftr_xml) = self.footer_xml.clone() {
+                let rid = self.add_rel(REL_FOOTER, "footer1.xml", false);
+                hf_entries.push((
+                    false,
+                    HeaderFooterKind::Default,
+                    rid,
+                    "word/footer1.xml".to_string(),
+                    ftr_xml,
+                ));
+            }
+        }
+
         let has_footnotes = !self.footnotes.is_empty();
         if has_footnotes {
             self.add_rel(REL_FOOTNOTES, "footnotes.xml", false);
         }
 
-        let content_types = self.build_content_types_xml(
-            header_rid.is_some(),
-            footer_rid.is_some(),
-            has_footnotes,
-        );
+        let content_types = self.build_content_types_xml(&hf_entries, has_footnotes);
         let root_rels = build_root_rels_xml();
         let core_xml = self.build_core_props_xml();
         let doc_rels = self.build_document_rels_xml();
-        let settings_xml = build_settings_xml(self.has_toc);
-        let document_xml = self.build_document_xml(header_rid.as_deref(), footer_rid.as_deref());
+        let settings_xml = if let Some(ref tpl_settings) = self.template.settings_xml {
+            merge_settings_xml(
+                tpl_settings,
+                self.has_toc || self.template.is_custom_template,
+                has_footnotes,
+            )
+        } else {
+            build_settings_xml(self.has_toc)
+        };
+        let document_xml = self.build_document_xml(&hf_entries);
         let footnotes_xml = has_footnotes.then(|| self.build_footnotes_xml());
 
         let cursor = Cursor::new(Vec::with_capacity(32_768));
@@ -211,10 +264,14 @@ impl DocxPackage {
             .compression_method(zip::CompressionMethod::Stored)
             .unix_permissions(0o644);
 
-        let write_xml = |zip: &mut ZipWriter<Cursor<Vec<u8>>>,
-                         path: &str,
-                         content: &str|
+        let mut written_paths: HashSet<String> = HashSet::new();
+        let mut write_xml = |zip: &mut ZipWriter<Cursor<Vec<u8>>>,
+                             path: &str,
+                             content: &str|
          -> Result<(), String> {
+            if !written_paths.insert(path.to_string()) {
+                return Ok(());
+            }
             zip.start_file(path, deflate)
                 .map_err(|e| format!("zip start {path}: {e}"))?;
             zip.write_all(content.as_bytes())
@@ -232,17 +289,36 @@ impl DocxPackage {
         write_xml(&mut zip, "word/settings.xml", &settings_xml)?;
         write_xml(&mut zip, "word/theme/theme1.xml", &self.template.theme_xml)?;
 
-        if let Some(ref hdr) = self.header_xml {
-            write_xml(&mut zip, "word/header1.xml", hdr)?;
-        }
-        if let Some(ref ftr) = self.footer_xml {
-            write_xml(&mut zip, "word/footer1.xml", ftr)?;
+        for (_, _, _, zip_path, xml) in &hf_entries {
+            write_xml(&mut zip, zip_path, xml)?;
         }
         if let Some(ref fns) = footnotes_xml {
             write_xml(&mut zip, "word/footnotes.xml", fns)?;
         }
 
+        // Write verbatim extra parts from the template (header/footer `.rels`, logos, `fontTable.xml`, etc.).
+        for part in &self.template.extra_parts {
+            if !written_paths.insert(part.zip_path.clone()) {
+                continue;
+            }
+            let opts = if part.zip_path.ends_with(".xml")
+                || part.zip_path.ends_with(".rels")
+                || part.zip_path.ends_with(".svg")
+            {
+                deflate
+            } else {
+                stored
+            };
+            zip.start_file(&part.zip_path, opts)
+                .map_err(|e| format!("zip start {}: {e}", part.zip_path))?;
+            zip.write_all(&part.bytes)
+                .map_err(|e| format!("zip write {}: {e}", part.zip_path))?;
+        }
+
         for media in &self.media {
+            if !written_paths.insert(media.zip_path.clone()) {
+                continue;
+            }
             // PNG/JPEG/GIF are already compressed; store them directly for speed, deflate SVG.
             let opts = if media.zip_path.ends_with(".svg") {
                 deflate
@@ -263,17 +339,20 @@ impl DocxPackage {
 
     fn build_content_types_xml(
         &self,
-        has_header: bool,
-        has_footer: bool,
+        hf_entries: &[(bool, HeaderFooterKind, String, String, String)],
         has_footnotes: bool,
     ) -> String {
-        let mut xml = String::from(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-"#,
+        let mut defaults: BTreeMap<String, String> = BTreeMap::new();
+        defaults.insert(
+            "rels".to_string(),
+            "application/vnd.openxmlformats-package.relationships+xml".to_string(),
         );
+        defaults.insert("xml".to_string(), "application/xml".to_string());
+        for (ext, ct) in &self.template.extra_content_type_defaults {
+            defaults
+                .entry(ext.to_ascii_lowercase())
+                .or_insert_with(|| ct.clone());
+        }
         for ext in &self.media_exts {
             let ct = match *ext {
                 "png" => "image/png",
@@ -282,33 +361,80 @@ impl DocxPackage {
                 "svg" => "image/svg+xml",
                 _ => "application/octet-stream",
             };
-            xml.push_str(&format!(
-                "  <Default Extension=\"{ext}\" ContentType=\"{ct}\"/>\n"
-            ));
+            defaults
+                .entry((*ext).to_string())
+                .or_insert_with(|| ct.to_string());
         }
-        xml.push_str(
-            r#"  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
-  <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
-  <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
-  <Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
-  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
-"#,
+
+        let mut overrides: BTreeMap<String, String> = BTreeMap::new();
+        overrides.insert(
+            "/word/document.xml".to_string(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+                .to_string(),
         );
-        if has_header {
-            xml.push_str(
-                "  <Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>\n",
-            );
-        }
-        if has_footer {
-            xml.push_str(
-                "  <Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>\n",
-            );
+        overrides.insert(
+            "/word/styles.xml".to_string(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml".to_string(),
+        );
+        overrides.insert(
+            "/word/numbering.xml".to_string(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"
+                .to_string(),
+        );
+        overrides.insert(
+            "/word/settings.xml".to_string(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"
+                .to_string(),
+        );
+        overrides.insert(
+            "/word/theme/theme1.xml".to_string(),
+            "application/vnd.openxmlformats-officedocument.theme+xml".to_string(),
+        );
+        overrides.insert(
+            "/docProps/core.xml".to_string(),
+            "application/vnd.openxmlformats-package.core-properties+xml".to_string(),
+        );
+        for (is_header, _, _, zip_path, _) in hf_entries {
+            let part_name = format!("/{}", zip_path.trim_start_matches('/'));
+            let ct = if *is_header {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+            } else {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"
+            };
+            overrides.insert(part_name, ct.to_string());
         }
         if has_footnotes {
-            xml.push_str(
-                "  <Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>\n",
+            overrides.insert(
+                "/word/footnotes.xml".to_string(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"
+                    .to_string(),
             );
+        }
+        for part in &self.template.extra_parts {
+            if let Some(ref ct) = part.content_type_override {
+                let part_name = format!("/{}", part.zip_path.trim_start_matches('/'));
+                overrides.entry(part_name).or_insert_with(|| ct.clone());
+            }
+        }
+
+        let mut xml = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+"#,
+        );
+        for (ext, ct) in &defaults {
+            xml.push_str(&format!(
+                "  <Default Extension=\"{}\" ContentType=\"{}\"/>\n",
+                escape_xml(ext),
+                escape_xml(ct)
+            ));
+        }
+        for (part, ct) in &overrides {
+            xml.push_str(&format!(
+                "  <Override PartName=\"{}\" ContentType=\"{}\"/>\n",
+                escape_xml(part),
+                escape_xml(ct)
+            ));
         }
         xml.push_str("</Types>\n");
         xml
@@ -371,7 +497,10 @@ impl DocxPackage {
         xml
     }
 
-    fn build_document_xml(&self, header_rid: Option<&str>, footer_rid: Option<&str>) -> String {
+    fn build_document_xml(
+        &self,
+        hf_entries: &[(bool, HeaderFooterKind, String, String, String)],
+    ) -> String {
         let PageLayout {
             width_twips,
             height_twips,
@@ -384,21 +513,34 @@ impl DocxPackage {
         } = self.template.page_layout;
 
         let mut sect_pr = String::from("<w:sectPr>");
-        if let Some(rid) = header_rid {
+        for (is_header, kind, rid, _, _) in hf_entries {
+            let tag = if *is_header {
+                "w:headerReference"
+            } else {
+                "w:footerReference"
+            };
             sect_pr.push_str(&format!(
-                "<w:headerReference w:type=\"default\" r:id=\"{rid}\"/>"
+                "<{tag} w:type=\"{}\" r:id=\"{rid}\"/>",
+                kind.as_ooxml_type()
             ));
         }
-        if let Some(rid) = footer_rid {
-            sect_pr.push_str(&format!(
-                "<w:footerReference w:type=\"default\" r:id=\"{rid}\"/>"
-            ));
-        }
+        let orient_attr = self
+            .template
+            .page_orient
+            .as_deref()
+            .map(|o| format!(" w:orient=\"{}\"", escape_xml(o)))
+            .unwrap_or_default();
         sect_pr.push_str(&format!(
-            "<w:pgSz w:w=\"{width_twips}\" w:h=\"{height_twips}\"/><w:pgMar w:top=\"{margin_top_twips}\" w:right=\"{margin_right_twips}\" w:bottom=\"{margin_bottom_twips}\" w:left=\"{margin_left_twips}\" w:header=\"{header_twips}\" w:footer=\"{footer_twips}\" w:gutter=\"0\"/>"
+            "<w:pgSz w:w=\"{width_twips}\" w:h=\"{height_twips}\"{orient_attr}/><w:pgMar w:top=\"{margin_top_twips}\" w:right=\"{margin_right_twips}\" w:bottom=\"{margin_bottom_twips}\" w:left=\"{margin_left_twips}\" w:header=\"{header_twips}\" w:footer=\"{footer_twips}\" w:gutter=\"0\"/>"
         ));
-        if self.different_first_page {
+        if !self.template.extra_sect_pr_xml.is_empty() {
+            sect_pr.push_str(&self.template.extra_sect_pr_xml);
+        }
+        if self.different_first_page || self.template.template_different_first_page {
             sect_pr.push_str("<w:titlePg/>");
+        }
+        if !self.template.extra_sect_pr_tail_xml.is_empty() {
+            sect_pr.push_str(&self.template.extra_sect_pr_tail_xml);
         }
         sect_pr.push_str("</w:sectPr>");
 
