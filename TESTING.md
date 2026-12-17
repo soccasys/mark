@@ -68,6 +68,8 @@ cargo test
 | `hidpi_scale_factor_scales_pixel_dimensions` | Verifies `2.0` scale factor produces ~2× pixel dimensions while keeping logical display dimensions constant. |
 | `empty_math_returns_clean_error_without_panicking` | Verifies blank/whitespace LaTeX returns a clean `Err` rather than panicking. |
 | `math_cache_tracks_hits_misses_and_evicts_at_capacity` | Verifies cache hit/miss counters, whitespace normalization in cache keys, and bounded eviction at capacity. |
+| `all_mitex_default_spec_math_entries_compile_on_typst_0_15` | Iterates over every math symbol, command, and environment in `mitex_spec_gen::DEFAULT_SPEC` (~960 entries) and verifies 100% compile cleanly on Typst 0.15 with zero errors. |
+| `extended_engineering_and_ams_latex_macros_compile_cleanly` | Verifies extended engineering, trig/hyperbolic, linear algebra, probability, ML, and AMS/mathtools macros and environments (`\atan2`, `\atan`/`\asin`/`\acos`, `\sgn`, `\tr`, `\diag`, `\argmin`, `\operatorname*`, `\begin{array}{cc}`, `subarray`, `dcases`, `rcases`, `pmatrix*`, `Vmatrix`, `\hbar`, `\cap`, `\oplus`, `\langle`/`\rangle`, `\llbracket`/`\rrbracket`, `\xrightarrow`, `\boxed`, etc.) compile cleanly. |
 
 ### 2.4 Typst PDF Export Suite (`tests/pdf_export.rs`)
 

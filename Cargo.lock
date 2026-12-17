@@ -3686,6 +3686,7 @@ dependencies = [
  "image",
  "merman",
  "mitex",
+ "mitex-spec-gen",
  "open",
  "pulldown-cmark",
  "resvg 0.47.0",

@@ -16,7 +16,7 @@ use typst_pdf::PdfOptions;
 
 use crate::diagram::{render_mermaid_to_svg, svg_logical_size};
 use crate::markdown::{FrontMatter, parse_front_matter};
-use crate::math::engine::{MITEX_TYPST_PRELUDE, MathEngine, MathRenderOptions};
+use crate::math::engine::{MITEX_TYPST_PRELUDE, MathEngine, MathRenderOptions, latex_to_typst};
 use crate::ui::fonts::BUNDLED_FONT_BYTES;
 
 #[derive(Debug, Clone)]
@@ -1109,7 +1109,7 @@ impl TypstConverter {
         if trimmed.is_empty() {
             return String::new();
         }
-        let converted = mitex::convert_math(trimmed, None);
+        let converted = latex_to_typst(trimmed).map_err(|e| e.to_string());
         let valid = match &converted {
             Ok(typst_math) => {
                 if self.validate_math {

@@ -249,6 +249,11 @@ fn omml_converter_covers_common_latex_constructs_and_rejects_unknown_macros() {
         (r"\lim_{x \to 0} \frac{\sin x}{x} = 1", true, "<m:limLow>"),
         (r"\hat{x} + \vec{v} + \overline{z}", false, "<m:acc>"),
         (r"\mathbb{R} \subset \mathbb{C}", false, "double-struck"),
+        (r"\atan2(y, x) + \sgn(x) + \tr(A)", false, "atan2"),
+        (r"\operatorname*{arg\,min}_x f(x) + \argmin_y g(y)", false, "arg min"),
+        (r"\begin{array}{cc} a & b \\ c & d \end{array}", true, "<m:m>"),
+        (r"\begin{dcases} x & x > 0 \\ 0 & x \le 0 \end{dcases}", true, "begChr m:val=\"{\""),
+        (r"\begin{rcases} a &= 1 \\ b &= 2 \end{rcases}", true, "endChr m:val=\"}\""),
     ];
 
     for (latex, display, expected_fragment) in cases {

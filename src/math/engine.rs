@@ -11,16 +11,39 @@ use typst::{Library, LibraryExt, World, WorldExt};
 use typst_layout::PagedDocument;
 use typst_render::RenderOptions;
 
-/// Typst prelude providing the helper functions emitted by `mitex::convert_math`.
+/// Typst prelude providing the helper functions emitted by `mitex::convert_math`
+/// (with Typst 0.15 compatibility).
 pub const MITEX_TYPST_PRELUDE: &str = r#"
 #let zws = sym.zws
 #let diff = sym.partial
 #let negthinspace = h(-1em / 6)
 #let negmedspace = h(-2em / 9)
 #let negthickspace = h(-5em / 18)
+#let negthinmedspace = h(-5em / 18)
+#let enspace = h(0.5em)
+#let textwidth = 100%
 #let pmod(m) = $#math.quad (#math.op("mod") #m)$
 #let bmod = math.op("mod")
 #let pod(m) = $#math.quad (#m)$
+#let mitexcircledcirc = "\u{229A}"
+#let mitexmho = "\u{2127}"
+#let smallint = math.inline(sym.integral)
+#let thickapprox = sym.approx
+#let thicksim = sym.tilde.op
+#let varGamma = math.italic(sym.Gamma)
+#let varDelta = math.italic(sym.Delta)
+#let varTheta = math.italic(sym.Theta)
+#let varLambda = math.italic(sym.Lambda)
+#let varXi = math.italic(sym.Xi)
+#let varPi = math.italic(sym.Pi)
+#let varSigma = math.italic(sym.Sigma)
+#let varUpsilon = math.italic(sym.Upsilon)
+#let varPhi = math.italic(sym.Phi)
+#let varPsi = math.italic(sym.Psi)
+#let varOmega = math.italic(sym.Omega)
+#let TeX = math.upright("TeX")
+#let LaTeX = math.upright("LaTeX")
+#let KaTeX = math.upright("KaTeX")
 #let mitexsqrt(..args) = if args.pos().len() == 1 { math.sqrt(args.pos().at(0)) } else { math.root(args.pos().at(0), args.pos().at(1)) }
 #let mitexdisplay(body) = math.display(body)
 #let mitexinline(body) = math.inline(body)
@@ -43,17 +66,37 @@ pub const MITEX_TYPST_PRELUDE: &str = r#"
 #let mitexoverbracket(body, ..args) = math.overbracket(body, ..args)
 #let mitexunderbracket(body, ..args) = math.underbracket(body, ..args)
 #let mitexstack(top, bottom) = math.attach(bottom, t: top)
-#let mitexcolor(c, body) = body
+#let mitexcolor(..args) = if args.pos().len() >= 2 { args.pos().at(1) } else { none }
+#let colortext(c, body) = body
+#let colorbox(c, body) = box(inset: 2pt, radius: 2pt, fill: luma(240), body)
 #let mitexleft(delim) = delim
 #let mitexright(delim) = delim
 #let mitexmiddle(delim) = delim
+#let middle(delim) = delim
+#let big(d) = math.lr(d, size: 120%)
+#let Big(d) = math.lr(d, size: 150%)
+#let bigg(d) = math.lr(d, size: 185%)
+#let Bigg(d) = math.lr(d, size: 220%)
 #let mitexlim = math.limits(math.op("lim"))
+#let argmin = math.limits(math.op("arg min"))
+#let argmax = math.limits(math.op("arg max"))
+#let injlim = math.limits(math.op("inj lim"))
+#let projlim = math.limits(math.op("proj lim"))
+#let plim = math.limits(math.op("plim"))
+#let cosec = math.op("cosec")
+#let arcctg = math.op("arcctg")
+#let arctg = math.op("arctg")
+#let cotg = math.op("cotg")
+#let ch = math.op("ch")
+#let sh = math.op("sh")
+#let th = math.op("th")
+#let cth = math.op("cth")
 #let mitexlabel(..args) = none
 #let mitexref(name) = [#name]
 #let mitexcite(name) = [#name]
 #let mitexcaption(body) = [#body]
-#let mitexarray(..args) = math.mat(delim: none, ..args)
 #let operatorname(name) = math.op(name)
+#let operatornamewithlimits(name) = math.limits(math.op(name))
 #let text(body) = [#body]
 #let textmath(body) = [#body]
 #let textrm(body) = [#body]
@@ -61,26 +104,490 @@ pub const MITEX_TYPST_PRELUDE: &str = r#"
 #let textit(body) = emph([#body])
 #let textsf(body) = math.sans([#body])
 #let texttt(body) = math.mono([#body])
+#let textmd(body) = std.text(weight: "regular", [#body])
+#let textnormal(body) = std.text(style: "normal", weight: "regular", [#body])
+#let textup(body) = std.text(style: "normal", [#body])
 #let mbox(body) = [#body]
 #let hbox(body) = [#body]
 #let binom(n, k) = math.binom(n, k)
+#let dbinom(n, k) = math.display(math.binom(n, k))
+#let tbinom(n, k) = math.inline(math.binom(n, k))
 #let tfrac(a, b) = math.inline(math.frac(a, b))
 #let dfrac(a, b) = math.display(math.frac(a, b))
 #let cfrac(a, b) = math.display(math.frac(a, b))
-#let pmatrix(..args) = math.mat(delim: "(", ..args)
-#let bmatrix(..args) = math.mat(delim: "[", ..args)
-#let Bmatrix(..args) = math.mat(delim: "{", ..args)
-#let vmatrix(..args) = math.mat(delim: "|", ..args)
-#let Vmatrix(..args) = math.mat(delim: "||", ..args)
-#let matrix(..args) = math.mat(delim: none, ..args)
-#let smallmatrix(..args) = math.mat(delim: none, ..args)
-#let cases(..args) = math.cases(..args)
+#let mitexatop(a, b) = math.vec(delim: none, a, b)
+#let mitexbrace(a, b) = math.vec(delim: "{", a, b)
+#let mitexbrack(a, b) = math.vec(delim: "[", a, b)
+#let overset(top, base) = math.attach(math.limits(base), t: top)
+#let underset(bot, base) = math.attach(math.limits(base), b: bot)
+#let stackrel(top, base) = math.attach(math.limits(base), t: top)
+#let substack(..args) = math.scripts(args.pos().join(linebreak()))
+#let boxed(body) = box(stroke: 0.6pt, inset: 3pt, body)
+#let fbox(body) = box(stroke: 0.6pt, inset: 3pt, body)
+#let bcancel(body) = math.cancel(inverted: true, body)
+#let xcancel(body) = math.cancel(cross: true, body)
+#let sout(body) = strike(body)
+#let mathring(body) = math.accent(body, "\u{02DA}")
+#let underbar(body) = math.underline(body)
+#let overgroup(body) = math.overparen(body)
+#let undergroup(body) = math.underparen(body)
+#let overleftharpoon(body) = math.accent(body, sym.harpoon.lt)
+#let overrightharpoon(body) = math.accent(body, sym.harpoon.rt)
+#let overleftrightarrow(body) = math.accent(body, sym.arrow.l.r)
+#let overlinesegment(body) = math.overline(body)
+#let phantom(body) = hide(body)
+#let hphantom(body) = hide(body)
+#let vphantom(body) = hide(body)
+#let mathclap(body) = body
+#let hspace(x) = h(0.5em)
+#let vspace(x) = none
+#let raisebox(dist, body) = body
+#let bra(x) = $chevron.l #x |$
+#let ket(x) = $| #x chevron.r$
+#let braket(x) = $chevron.l #x chevron.r$
+#let Bra(x) = math.lr($chevron.l #x |$)
+#let Ket(x) = math.lr($| #x chevron.r$)
+#let Braket(x) = math.lr($chevron.l #x chevron.r$)
+#let mitexset(x) = ${ #x }$
+#let mitexSet(x) = math.lr(${ #x }$)
+#let mathord(x) = math.class("normal", x)
+#let mathop(x) = math.class("large", x)
+#let mathbin(x) = math.class("binary", x)
+#let mathrel(x) = math.class("relation", x)
+#let mathopen(x) = math.class("opening", x)
+#let mathclose(x) = math.class("closing", x)
+#let mathpunct(x) = math.class("punctuation", x)
+#let mathinner(x) = math.class("normal", x)
+#let mitexxarrow(arr, ..args) = {
+  let pos = args.pos()
+  if pos.len() == 0 {
+    arr
+  } else if pos.len() == 1 {
+    math.attach(math.limits(math.stretch(arr, size: 150%)), t: pos.at(0))
+  } else {
+    math.attach(math.limits(math.stretch(arr, size: 150%)), b: pos.at(0), t: pos.at(1))
+  }
+}
+#let xrightarrow(..args) = mitexxarrow(sym.arrow.r, ..args)
+#let xleftarrow(..args) = mitexxarrow(sym.arrow.l, ..args)
+#let xleftrightarrow(..args) = mitexxarrow(sym.arrow.l.r, ..args)
+#let xRightarrow(..args) = mitexxarrow(sym.arrow.r.double, ..args)
+#let xLeftarrow(..args) = mitexxarrow(sym.arrow.l.double, ..args)
+#let xLeftrightarrow(..args) = mitexxarrow(sym.arrow.l.r.double, ..args)
+#let xhookleftarrow(..args) = mitexxarrow(sym.arrow.l.hook, ..args)
+#let xhookrightarrow(..args) = mitexxarrow(sym.arrow.r.hook, ..args)
+#let xleftharpoondown(..args) = mitexxarrow(sym.harpoon.lb, ..args)
+#let xleftharpoonup(..args) = mitexxarrow(sym.harpoon.lt, ..args)
+#let xrightharpoondown(..args) = mitexxarrow(sym.harpoon.rb, ..args)
+#let xrightharpoonup(..args) = mitexxarrow(sym.harpoon.rt, ..args)
+#let xleftrightharpoons(..args) = mitexxarrow(sym.harpoons.ltrb, ..args)
+#let xrightleftharpoons(..args) = mitexxarrow(sym.harpoons.rtlb, ..args)
+#let xlongequal(..args) = mitexxarrow(sym.eq, ..args)
+#let xmapsto(..args) = mitexxarrow(sym.arrow.r.bar, ..args)
+#let xtofrom(..args) = mitexxarrow(sym.arrows.rl, ..args)
+#let xtwoheadleftarrow(..args) = mitexxarrow(sym.arrow.l.twohead, ..args)
+#let xtwoheadrightarrow(..args) = mitexxarrow(sym.arrow.r.twohead, ..args)
+#let toprule(..args) = none
+#let midrule(..args) = none
+#let bottomrule(..args) = none
+#let mitexarray(arg0: none, ..args) = math.mat(delim: none, ..args.pos())
+#let pmatrix(arg0: none, ..args) = math.mat(delim: "(", ..args.pos())
+#let bmatrix(arg0: none, ..args) = math.mat(delim: "[", ..args.pos())
+#let Bmatrix(arg0: none, ..args) = math.mat(delim: "{", ..args.pos())
+#let vmatrix(arg0: none, ..args) = math.mat(delim: "|", ..args.pos())
+#let Vmatrix(arg0: none, ..args) = math.mat(delim: "\u{2016}", ..args.pos())
+#let matrix(arg0: none, ..args) = math.mat(delim: none, ..args.pos())
+#let smallmatrix(arg0: none, ..args) = math.scripts(math.mat(delim: none, ..args.pos()))
+#let cases(..args) = math.cases(..args.pos())
+#let rcases(..args) = math.cases(reverse: true, ..args.pos())
 #let aligned(..args) = args.pos().join(linebreak())
+#let alignedat(arg0: none, ..args) = args.pos().join(linebreak())
 #let align(..args) = args.pos().join(linebreak())
 #let gathered(..args) = args.pos().join(linebreak())
 #let gather(..args) = args.pos().join(linebreak())
 #let split(..args) = args.pos().join(linebreak())
 "#;
+
+/// Normalizes common engineering, physics, CS, ML, and AMS/mathtools LaTeX macros and
+/// environments into canonical AMS LaTeX supported by both `mitex` and Mark's OMML converter.
+pub fn preprocess_latex_math(latex: &str) -> String {
+    let bytes = latex.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + 32);
+    let mut i = 0usize;
+
+    while i < len {
+        // Preserve LaTeX comments verbatim.
+        if bytes[i] == b'%' {
+            let start = i;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push_str(&latex[start..i]);
+            continue;
+        }
+
+        if bytes[i] != b'\\' {
+            let ch = latex[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+
+        // Backslash sequence.
+        if i + 1 >= len {
+            out.push('\\');
+            break;
+        }
+
+        let next = bytes[i + 1];
+        if !next.is_ascii_alphabetic() {
+            // Escaped symbol (`\\`, `\{`, `\,`, `\%`, etc.) — copy verbatim.
+            let ch = latex[i + 1..].chars().next().unwrap();
+            out.push('\\');
+            out.push(ch);
+            i += 1 + ch.len_utf8();
+            continue;
+        }
+
+        let cmd_start = i + 1;
+        let mut cmd_end = cmd_start;
+        while cmd_end < len && bytes[cmd_end].is_ascii_alphabetic() {
+            cmd_end += 1;
+        }
+        let cmd = &latex[cmd_start..cmd_end];
+
+        // Copy raw text-mode arguments verbatim so we never rewrite prose inside `\text{...}`.
+        if matches!(
+            cmd,
+            "text" | "textrm" | "textbf" | "textit" | "textsf" | "texttt" | "textmd"
+                | "textnormal" | "textup" | "mbox" | "hbox"
+        ) {
+            out.push_str(&latex[i..cmd_end]);
+            i = cmd_end;
+            if let Some(group_end) = scan_braced_group(latex, i) {
+                out.push_str(&latex[i..group_end]);
+                i = group_end;
+            }
+            continue;
+        }
+
+        // Special-case `\atan2` (digit immediately following `\atan`).
+        if cmd == "atan"
+            && bytes.get(cmd_end) == Some(&b'2')
+            && !bytes
+                .get(cmd_end + 1)
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+        {
+            out.push_str("\\operatorname{atan2}");
+            i = cmd_end + 1;
+            continue;
+        }
+
+        // Normalize extra AMS/mathtools environments (`\begin{...}` and `\end{...}`).
+        if (cmd == "begin" || cmd == "end")
+            && let Some((env_name, after_group)) = parse_env_braced_name(latex, cmd_end)
+            && let Some((mapped_env, strip_opt_bracket)) = map_extra_env(env_name)
+        {
+            out.push('\\');
+            out.push_str(cmd);
+            out.push('{');
+            out.push_str(mapped_env);
+            out.push('}');
+            i = after_group;
+            if cmd == "begin" && strip_opt_bracket {
+                i = skip_optional_bracket_arg(latex, i);
+            }
+            continue;
+        }
+
+        if let Some(replacement) = map_extra_latex_command(cmd) {
+            out.push_str(replacement);
+            // If replacement ends with an alphabetic command (e.g. `\mathcal`) and the next
+            // char in the original input is alphabetic, keep a separating space.
+            if replacement.ends_with(|c: char| c.is_ascii_alphabetic())
+                && bytes.get(cmd_end).is_some_and(u8::is_ascii_alphabetic)
+            {
+                out.push(' ');
+            }
+            i = cmd_end;
+            continue;
+        }
+
+        out.push_str(&latex[i..cmd_end]);
+        i = cmd_end;
+    }
+
+    out
+}
+
+fn scan_braced_group(s: &str, start: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_env_braced_name(s: &str, start: usize) -> Option<(&str, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    let name_start = i + 1;
+    let close = s[name_start..].find('}')?;
+    let name_end = name_start + close;
+    Some((s[name_start..name_end].trim(), name_end + 1))
+}
+
+fn skip_optional_bracket_arg(s: &str, start: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'[') {
+        return start;
+    }
+    if let Some(close) = s[i + 1..].find(']') {
+        i + 1 + close + 1
+    } else {
+        start
+    }
+}
+
+fn map_extra_env(env: &str) -> Option<(&'static str, bool)> {
+    match env {
+        "dcases" | "dcases*" | "cases*" => Some(("cases", false)),
+        "drcases" | "drcases*" | "rcases*" => Some(("rcases", false)),
+        "pmatrix*" => Some(("pmatrix", true)),
+        "bmatrix*" => Some(("bmatrix", true)),
+        "Bmatrix*" => Some(("Bmatrix", true)),
+        "vmatrix*" => Some(("vmatrix", true)),
+        "Vmatrix*" => Some(("Vmatrix", true)),
+        "matrix*" => Some(("matrix", true)),
+        "smallmatrix*" => Some(("smallmatrix", true)),
+        "alignat" | "alignat*" => Some(("alignedat", false)),
+        "flalign" | "flalign*" | "eqnarray" | "eqnarray*" => Some(("aligned", false)),
+        "multline" | "multline*" | "equation" | "equation*" | "subequations" => {
+            Some(("gathered", false))
+        }
+        _ => None,
+    }
+}
+
+fn map_extra_latex_command(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        // Trigonometric & hyperbolic functions
+        "atan" => Some("\\operatorname{atan}"),
+        "asin" => Some("\\operatorname{asin}"),
+        "acos" => Some("\\operatorname{acos}"),
+        "acot" => Some("\\operatorname{acot}"),
+        "asec" => Some("\\operatorname{asec}"),
+        "acsc" => Some("\\operatorname{acsc}"),
+        "arccot" => Some("\\operatorname{arccot}"),
+        "arcsec" => Some("\\operatorname{arcsec}"),
+        "arccsc" => Some("\\operatorname{arccsc}"),
+        "sech" => Some("\\operatorname{sech}"),
+        "csch" => Some("\\operatorname{csch}"),
+        "arsinh" => Some("\\operatorname{arsinh}"),
+        "arcosh" => Some("\\operatorname{arcosh}"),
+        "artanh" => Some("\\operatorname{artanh}"),
+        "arcoth" => Some("\\operatorname{arcoth}"),
+        "arsech" => Some("\\operatorname{arsech}"),
+        "arcsch" => Some("\\operatorname{arcsch}"),
+        "arcsinh" => Some("\\operatorname{arcsinh}"),
+        "arccosh" => Some("\\operatorname{arccosh}"),
+        "arctanh" => Some("\\operatorname{arctanh}"),
+        "arccoth" => Some("\\operatorname{arccoth}"),
+        "arcsech" => Some("\\operatorname{arcsech}"),
+        "arccsch" => Some("\\operatorname{arccsch}"),
+        "sinc" => Some("\\operatorname{sinc}"),
+        // Engineering, linear algebra, probability, optimization, CS/ML operators
+        "sgn" => Some("\\operatorname{sgn}"),
+        "sign" => Some("\\operatorname{sign}"),
+        "tr" => Some("\\operatorname{tr}"),
+        "Tr" => Some("\\operatorname{Tr}"),
+        "diag" => Some("\\operatorname{diag}"),
+        "rank" => Some("\\operatorname{rank}"),
+        "nullity" => Some("\\operatorname{nullity}"),
+        "span" => Some("\\operatorname{span}"),
+        "im" => Some("\\operatorname{im}"),
+        "coker" => Some("\\operatorname{coker}"),
+        "codim" => Some("\\operatorname{codim}"),
+        "supp" => Some("\\operatorname{supp}"),
+        "dom" => Some("\\operatorname{dom}"),
+        "ran" => Some("\\operatorname{ran}"),
+        "dist" => Some("\\operatorname{dist}"),
+        "diam" => Some("\\operatorname{diam}"),
+        "vol" => Some("\\operatorname{vol}"),
+        "conv" => Some("\\operatorname{conv}"),
+        "aff" => Some("\\operatorname{aff}"),
+        "Var" => Some("\\operatorname{Var}"),
+        "Cov" => Some("\\operatorname{Cov}"),
+        "Corr" => Some("\\operatorname{Corr}"),
+        "Std" => Some("\\operatorname{Std}"),
+        "Bias" => Some("\\operatorname{Bias}"),
+        "MSE" => Some("\\operatorname{MSE}"),
+        "RMSE" => Some("\\operatorname{RMSE}"),
+        "lcm" => Some("\\operatorname{lcm}"),
+        "ord" => Some("\\operatorname{ord}"),
+        "res" => Some("\\operatorname{res}"),
+        "Res" => Some("\\operatorname{Res}"),
+        "grad" => Some("\\operatorname{grad}"),
+        "curl" => Some("\\operatorname{curl}"),
+        "laplacian" => Some("\\Delta"),
+        "clip" => Some("\\operatorname{clip}"),
+        "clamp" => Some("\\operatorname{clamp}"),
+        "softmax" => Some("\\operatorname{softmax}"),
+        "sigmoid" => Some("\\operatorname{sigmoid}"),
+        "relu" => Some("\\operatorname{ReLU}"),
+        "round" => Some("\\operatorname{round}"),
+        "varlimsup" => Some("\\limsup"),
+        "varliminf" => Some("\\liminf"),
+        // Formatting, accents & overlap helpers
+        "mathscr" => Some("\\mathcal"),
+        "mathds" => Some("\\mathbb"),
+        "pmb" => Some("\\boldsymbol"),
+        "llap" | "rlap" | "clap" | "mathllap" | "mathrlap" => Some("\\mathclap"),
+        "underrightarrow" => Some("\\underset{\\rightarrow}"),
+        "underleftarrow" => Some("\\underset{\\leftarrow}"),
+        "underleftrightarrow" => Some("\\underset{\\leftrightarrow}"),
+        _ => None,
+    }
+}
+
+/// Rewrites Typst 0.12 symbol names and keyword-colliding function names emitted by
+/// `mitex 0.2.4` into valid Typst 0.15 equivalents, leaving quoted string literals untouched.
+fn normalize_typst_for_0_15(typst: &str) -> String {
+    let bytes = typst.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + 16);
+    let mut i = 0usize;
+
+    while i < len {
+        // Skip string literals verbatim.
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&typst[start..i]);
+            continue;
+        }
+
+        if bytes[i].is_ascii_alphabetic() {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
+                // Stop before a trailing `.` that isn't followed by an identifier segment.
+                if bytes[i] == b'.'
+                    && !bytes
+                        .get(i + 1)
+                        .is_some_and(|b| b.is_ascii_alphabetic())
+                {
+                    break;
+                }
+                i += 1;
+            }
+            let ident = &typst[start..i];
+            let followed_by_lparen = bytes.get(i) == Some(&b'(');
+            let preceded_by_dot_or_hash =
+                start > 0 && matches!(bytes[start - 1], b'.' | b'#');
+
+            if !preceded_by_dot_or_hash {
+                if followed_by_lparen {
+                    if let Some(fn_repl) = match ident {
+                        "set" => Some("mitexset"),
+                        "Set" => Some("mitexSet"),
+                        "brace" => Some("mitexbrace"),
+                        "brack" => Some("mitexbrack"),
+                        "atop" => Some("mitexatop"),
+                        _ => None,
+                    } {
+                        out.push_str(fn_repl);
+                        continue;
+                    }
+                }
+                if let Some(sym_repl) = map_typst_0_12_symbol(ident) {
+                    out.push_str(sym_repl);
+                    continue;
+                }
+            }
+
+            out.push_str(ident);
+            continue;
+        }
+
+        let ch = typst[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn map_typst_0_12_symbol(ident: &str) -> Option<&'static str> {
+    match ident {
+        "sect" => Some("inter"),
+        "sect.big" => Some("inter.big"),
+        "sect.double" => Some("inter.double"),
+        "sect.sq" => Some("inter.sq"),
+        "planck.reduce" => Some("planck"),
+        "plus.circle" => Some("plus.o"),
+        "plus.circle.big" => Some("plus.o.big"),
+        "minus.circle" => Some("minus.o"),
+        "times.circle" => Some("times.o"),
+        "times.circle.big" => Some("times.o.big"),
+        "dot.circle" => Some("dot.o"),
+        "dot.circle.big" => Some("dot.o.big"),
+        "ast.circle" => Some("ast.o"),
+        "dash.circle" => Some("dash.o"),
+        "circle.nested" => Some("mitexcircledcirc"),
+        "arrow.l.dash" => Some("arrow.l.dashed"),
+        "arrow.r.dash" => Some("arrow.r.dashed"),
+        "angle.l" => Some("chevron.l"),
+        "angle.r" => Some("chevron.r"),
+        "bracket.l.double" => Some("bracket.stroked.l"),
+        "bracket.r.double" => Some("bracket.stroked.r"),
+        "ohm.inv" => Some("mitexmho"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct MathRenderOptions {
@@ -156,13 +663,16 @@ impl fmt::Display for MathError {
 
 impl std::error::Error for MathError {}
 
-/// Converts LaTeX math source into Typst math source using `mitex`.
+/// Converts LaTeX math source into Typst 0.15 math source using `mitex` plus
+/// Mark's LaTeX macro normalizer and Typst 0.15 symbol upgrade pass.
 pub fn latex_to_typst(latex: &str) -> Result<String, MathError> {
     let trimmed = latex.trim();
     if trimmed.is_empty() {
         return Err(MathError::EmptyInput);
     }
-    mitex::convert_math(trimmed, None).map_err(MathError::MitexConversion)
+    let normalized = preprocess_latex_math(trimmed);
+    let raw_typst = mitex::convert_math(&normalized, None).map_err(MathError::MitexConversion)?;
+    Ok(normalize_typst_for_0_15(&raw_typst))
 }
 
 /// Reusable pure-Rust LaTeX -> Typst -> RGBA raster engine.
@@ -259,7 +769,8 @@ impl MathEngine {
                 typst_snippet: None,
             });
         }
-        let typst_math = mitex::convert_math(trimmed, None).map_err(|msg| {
+        let normalized = preprocess_latex_math(trimmed);
+        let raw_typst = mitex::convert_math(&normalized, None).map_err(|msg| {
             let latex_span = localize_latex_error(latex, &msg, None);
             MathDiagnostic {
                 message: format!("LaTeX parse error: {msg}"),
@@ -267,6 +778,7 @@ impl MathEngine {
                 typst_snippet: None,
             }
         })?;
+        let typst_math = normalize_typst_for_0_15(&raw_typst);
         self.compile_typst_document(&typst_math, Some(latex), opts)
     }
 

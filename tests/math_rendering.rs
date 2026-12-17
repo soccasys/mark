@@ -122,3 +122,123 @@ fn math_cache_tracks_hits_misses_and_evicts_at_capacity() {
     assert!(cache.get_or_render(engine, "z^2", opts).is_ok());
     assert_eq!(cache.len(), 2);
 }
+
+#[test]
+fn all_mitex_default_spec_math_entries_compile_on_typst_0_15() {
+    use mitex::{ArgPattern, ArgShape, CommandSpecItem, ContextFeature};
+
+    let engine = MathEngine::global();
+    let mut items: Vec<_> = mitex_spec_gen::DEFAULT_SPEC.items().collect();
+    items.sort_by_key(|(k, _)| *k);
+
+    let mut failures = Vec::new();
+    for (name, item) in items {
+        // Skip document/text-mode commands that are not math expressions.
+        if matches!(
+            name,
+            "documentclass" | "usepackage" | "section" | "subsection" | "subsubsection"
+                | "paragraph" | "subparagraph" | "chapter" | "part" | "title" | "author"
+                | "date" | "maketitle" | "tableofcontents" | "item" | "caption" | "includegraphics"
+                | "footnote" | "href" | "url" | "emph" | "document" | "figure" | "table"
+                | "tabular" | "itemize" | "enumerate" | "center" | "quote" | "abstract"
+                | "proof" | "theorem" | "lemma" | "corollary" | "definition" | "remark"
+                | "example" | "proposition" | "verbatim" | "lstlisting" | "minipage"
+                | "bibliography" | "bibliographystyle" | "par" | "newline" | "linebreak"
+                | "pagebreak" | "newpage" | "clearpage" | "noindent" | "indent" | "centering"
+        ) {
+            continue;
+        }
+        match item {
+            CommandSpecItem::Cmd(cmd) => {
+                let sample = match &cmd.args {
+                    ArgShape::Right { pattern } => match pattern {
+                        ArgPattern::None => format!("\\{name}"),
+                        ArgPattern::FixedLenTerm { len: 0 } => format!("\\{name}"),
+                        ArgPattern::FixedLenTerm { len: 1 } => format!("\\{name}{{x}}"),
+                        ArgPattern::FixedLenTerm { len: 2 } => format!("\\{name}{{x}}{{y}}"),
+                        ArgPattern::FixedLenTerm { len: 3 } => format!("\\{name}{{x}}{{y}}{{z}}"),
+                        ArgPattern::FixedLenTerm { .. } => continue,
+                        ArgPattern::RangeLenTerm { min: 0 | 1, .. } => format!("\\{name}{{x}}"),
+                        ArgPattern::RangeLenTerm { min: 2, .. } => format!("\\{name}{{x}}{{y}}"),
+                        ArgPattern::RangeLenTerm { .. } => continue,
+                        ArgPattern::Greedy => format!("\\{name} x"),
+                        ArgPattern::Glob { .. } => format!("\\{name}{{x}}"),
+                    },
+                    ArgShape::Left1 => format!("\\sum\\{name}_i"),
+                    ArgShape::InfixGreedy => format!("{{a \\{name} b}}"),
+                };
+                if let Err(diag) = engine.validate_latex(&sample, true) {
+                    let typst = latex_to_typst(&sample).unwrap_or_default();
+                    failures.push(format!("\\{name} -> `{typst}` : {}", diag.message));
+                }
+            }
+            CommandSpecItem::Env(env) => {
+                if matches!(
+                    env.ctx_feature,
+                    ContextFeature::IsFigure
+                        | ContextFeature::IsTable
+                        | ContextFeature::IsItemize
+                        | ContextFeature::IsEnumerate
+                ) {
+                    continue;
+                }
+                let sample = match &env.args {
+                    ArgPattern::None => {
+                        format!("\\begin{{{name}}} a & b \\\\ c & d \\end{{{name}}}")
+                    }
+                    ArgPattern::FixedLenTerm { len: 1 } | ArgPattern::Glob { .. } => {
+                        format!("\\begin{{{name}}}{{cc}} a & b \\\\ c & d \\end{{{name}}}")
+                    }
+                    _ => format!("\\begin{{{name}}} a & b \\\\ c & d \\end{{{name}}}"),
+                };
+                if let Err(diag) = engine.validate_latex(&sample, true) {
+                    let typst = latex_to_typst(&sample).unwrap_or_default();
+                    failures.push(format!("env {name} -> `{typst}` : {}", diag.message));
+                }
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "expected 0 failing MiTeX DEFAULT_SPEC math entries on Typst 0.15, got {}:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn extended_engineering_and_ams_latex_macros_compile_cleanly() {
+    let engine = MathEngine::global();
+    let samples = [
+        r"\atan2(y, x)",
+        r"\atan(x) + \asin(x) + \acos(x) + \acot(x) + \asec(x) + \acsc(x)",
+        r"\arccot(x) + \arcsec(x) + \arccsc(x) + \sech(x) + \csch(x)",
+        r"\arsinh(x) + \arcosh(x) + \artanh(x) + \sinc(x)",
+        r"\sgn(x) + \sign(x) + \tr(A) + \Tr(A) + \diag(v) + \rank(A)",
+        r"\Var(X) + \Cov(X, Y) + \Corr(X, Y) + \Std(X) + \lcm(a, b)",
+        r"\argmin_x f(x) + \argmax_x g(x) + \operatorname*{arg\,min}_x h(x)",
+        r"\operatorname{atan2}(\sin\theta, \cos\theta) + \operatorname{arg0}(x)",
+        r"\mathscr{L}\{f\} + \mathds{1}_{x > 0} + \pmb{\omega}",
+        r"\boxed{x = 1} + \overset{a}{b} + \underset{c}{d} + \stackrel{!}{=}",
+        r"\xrightarrow{f} + \xrightarrow[g]{f} + \xleftarrow{h} + \xleftrightarrow{k}",
+        r"\big( x \big) + \Big[ y \Big] + \bigg\{ z \bigg\} + \Bigg| w \Bigg|",
+        r"\hbar + A \cap B + \bigcap_{i} A_i + a \oplus b \otimes c \odot d \ominus e",
+        r"\langle u, v \rangle + \llbracket x \rrbracket + \lfloor x \rfloor + \lceil x \rceil",
+        r"\begin{array}{cc} a & b \\ c & d \end{array}",
+        r"\sum_{\begin{subarray}{c} i > 0 \\ j > 0 \end{subarray}} a_{ij}",
+        r"\begin{dcases} \frac{1}{2} & x > 0 \\ 0 & x \le 0 \end{dcases}",
+        r"\begin{rcases} a &= 1 \\ b &= 2 \end{rcases} \implies a + b = 3",
+        r"\begin{pmatrix*}[r] -1 & 2 \\ 3 & -4 \end{pmatrix*}",
+        r"\begin{Vmatrix} a & b \\ c & d \end{Vmatrix}",
+        r"\begin{alignat*}{2} a &= b &\quad c &= d \end{alignat*}",
+        r"\underrightarrow{AB} + \overleftrightarrow{CD} + \bcancel{x} + \xcancel{y}",
+        r"\text{atan2}(y, x) + \mathrm{atan2}(y, x) + \clip(x, -1, 1) + \softmax(z)",
+    ];
+
+    for latex in samples {
+        engine
+            .validate_latex(latex, true)
+            .unwrap_or_else(|e| panic!("failed to validate `{latex}`: {e}"));
+    }
+}

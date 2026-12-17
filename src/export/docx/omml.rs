@@ -6,6 +6,8 @@
 //! returns `Err(...)` so the DOCX exporter can fall back cleanly to a high-DPI rendered
 //! math image via [`crate::math::MathEngine`].
 
+use crate::math::engine::preprocess_latex_math;
+
 /// XML-escapes text content or attribute values for OOXML / OMML.
 pub fn escape_xml(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -29,7 +31,8 @@ pub fn latex_to_omml(latex: &str, display: bool) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("empty math expression".to_string());
     }
-    let tokens = tokenize(trimmed)?;
+    let normalized = preprocess_latex_math(trimmed);
+    let tokens = tokenize(&normalized)?;
     let mut parser = Parser::new(&tokens);
     let nodes = parser.parse_seq(&[])?;
     if parser.pos < parser.tokens.len() {
@@ -827,7 +830,19 @@ impl<'a> Parser<'a> {
                 body: self.parse_arg_nodes()?,
             }),
             // Text & font styles
-            "text" | "textrm" | "mbox" | "operatorname" => {
+            "text" | "textrm" | "mbox" | "hbox" | "textnormal" | "textup" | "textmd" => {
+                let text = self.parse_raw_group_text()?;
+                Ok(Node::Run {
+                    text,
+                    style: TextStyle::Normal,
+                })
+            }
+            "operatorname" => {
+                // Support `\operatorname*{...}` by consuming optional `*`.
+                self.skip_spaces();
+                if matches!(self.peek(), Some(Token::Char('*'))) {
+                    self.pos += 1;
+                }
                 let text = self.parse_raw_group_text()?;
                 Ok(Node::Run {
                     text,
@@ -927,6 +942,22 @@ impl<'a> Parser<'a> {
                 text: name.to_string(),
                 style: TextStyle::Normal,
             }),
+            "argmin" => Ok(Node::Run {
+                text: "arg min".to_string(),
+                style: TextStyle::Normal,
+            }),
+            "argmax" => Ok(Node::Run {
+                text: "arg max".to_string(),
+                style: TextStyle::Normal,
+            }),
+            "limsup" => Ok(Node::Run {
+                text: "lim sup".to_string(),
+                style: TextStyle::Normal,
+            }),
+            "liminf" => Ok(Node::Run {
+                text: "lim inf".to_string(),
+                style: TextStyle::Normal,
+            }),
             // Escaped literal punctuation
             "{" | "}" | "%" | "_" | "$" | "&" | "#" => Ok(Node::Run {
                 text: name.to_string(),
@@ -946,15 +977,21 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_environment(&mut self, env: &str) -> Result<Node, String> {
+        // Consume column spec / alignment count argument on `array`, `subarray`, `alignedat`.
+        if matches!(env, "array" | "subarray" | "alignedat") {
+            let _ = self.parse_raw_group_text();
+        }
         let matrix_delims = match env {
             "pmatrix" => Some((Some("(".to_string()), Some(")".to_string()))),
             "bmatrix" => Some((Some("[".to_string()), Some("]".to_string()))),
             "Bmatrix" => Some((Some("{".to_string()), Some("}".to_string()))),
             "vmatrix" => Some((Some("|".to_string()), Some("|".to_string()))),
             "Vmatrix" => Some((Some("‖".to_string()), Some("‖".to_string()))),
-            "matrix" | "smallmatrix" => Some((None, None)),
+            "matrix" | "smallmatrix" | "array" | "subarray" => Some((None, None)),
             "cases" | "dcases" => Some((Some("{".to_string()), Some(String::new()))),
-            "aligned" | "align" | "align*" | "gathered" | "gather" | "gather*" | "split" => None,
+            "rcases" => Some((Some(String::new()), Some("}".to_string()))),
+            "aligned" | "alignedat" | "align" | "align*" | "gathered" | "gather" | "gather*"
+            | "split" => None,
             other => return Err(format!("unsupported LaTeX environment for OMML: {other}")),
         };
 
