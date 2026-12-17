@@ -70,6 +70,7 @@ cargo test
 | `math_cache_tracks_hits_misses_and_evicts_at_capacity` | Verifies cache hit/miss counters, whitespace normalization in cache keys, and bounded eviction at capacity. |
 | `all_mitex_default_spec_math_entries_compile_on_typst_0_15` | Iterates over every math symbol, command, and environment in `mitex_spec_gen::DEFAULT_SPEC` (~960 entries) and verifies 100% compile cleanly on Typst 0.15 with zero errors. |
 | `extended_engineering_and_ams_latex_macros_compile_cleanly` | Verifies extended engineering, trig/hyperbolic, linear algebra, probability, ML, and AMS/mathtools macros and environments (`\atan2`, `\atan`/`\asin`/`\acos`, `\sgn`, `\tr`, `\diag`, `\argmin`, `\operatorname*`, `\begin{array}{cc}`, `subarray`, `dcases`, `rcases`, `pmatrix*`, `Vmatrix`, `\hbar`, `\cap`, `\oplus`, `\langle`/`\rangle`, `\llbracket`/`\rrbracket`, `\xrightarrow`, `\boxed`, etc.) compile cleanly. |
+| `inline_math_fractions_and_tall_expressions_are_not_vertically_clipped` | Renders inline fractions (including the quadratic formula and nested fractions), sums, and comma expressions at 2× HiDPI and asserts zero ink touches the top or bottom pixel edges (verifying full unclipped ink bounds). |
 
 ### 2.4 Typst PDF Export Suite (`tests/pdf_export.rs`)
 
@@ -180,6 +181,7 @@ cargo test
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.
   - `dialog_starting_dir_prefers_active_file_parent_and_resolves_relative_paths` — verifies Open / Save As / PDF export starting-directory resolution for absolute paths, bare relative CLI filenames, nested relative paths, and untitled tabs.
   - `scrollbar_hidden_when_content_fits_viewport` & `scrollbar_geometry_and_drag_mapping_are_accurate` — verifies scrollbar visibility, thumb clamping, and drag-to-scroll mapping.
+  - `apply_row_heights_expands_only_rows_with_tall_inline_math` — verifies tall inline math expands only its own visual row while preserving standard line height on sibling rows and cumulative `y_offset` alignment.
 - **Large-document profiler (`tests/perf_profile.rs`, `#[ignore]`):**
   - Run on demand against any Markdown file:
     ```bash

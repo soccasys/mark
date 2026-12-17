@@ -792,15 +792,22 @@ impl MathEngine {
         let (r, g, b) = opts.color_rgb;
         let margin = if opts.display_mode { "4pt" } else { "1.5pt" };
 
-        let equation = if opts.display_mode {
-            format!("$ {} $", typst_math.trim())
+        let (equation, inline_bbox_rule) = if opts.display_mode {
+            (format!("$ {} $", typst_math.trim()), "")
         } else {
-            format!("${}$", typst_math.trim())
+            // Render inline math inside a block equation frame with `math.inline(...)` so
+            // Typst keeps compact inline math style/limits while sizing the page height to
+            // the full vertical ink bounds instead of clipping tall fractions to a text line.
+            (
+                format!("${}$", typst_math.trim()),
+                "#show math.equation.where(block: false): it => math.equation(block: true, math.inline(it.body))\n",
+            )
         };
 
         let document_src = format!(
             "#set page(width: auto, height: auto, margin: {margin}, fill: none)\n\
              #set text(size: {font_size_pt:.2}pt, fill: rgb(\"#{r:02x}{g:02x}{b:02x}\"))\n\
+             {inline_bbox_rule}\
              {MITEX_TYPST_PRELUDE}\n\
              {equation}\n"
         );

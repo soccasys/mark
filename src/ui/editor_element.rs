@@ -101,6 +101,10 @@ pub struct VisualRow {
     pub trimmed_end: usize,
     /// Present when this row is inter-word justified; `None` for standard left-aligned rows.
     pub justified_words: Option<Vec<JustifiedWord>>,
+    /// Local Y offset (in px) from `LaidOutLine.bounds.top()`.
+    pub y_offset: f32,
+    /// Visual height (in px) of this row (`>= line_height`, expanded for tall inline math).
+    pub height: f32,
 }
 
 /// One laid-out editable line (or reflowed prose segment) stored in `LayoutSnapshot`
@@ -113,18 +117,24 @@ pub struct LaidOutLine {
     pub inline_math_images: Vec<(Range<usize>, GpuiMathImage)>,
     pub text_align: TextAlign,
     pub rows: Vec<VisualRow>,
+    /// `true` when wrap boundaries were adjusted (e.g. to keep an inline math slot indivisible).
+    pub custom_wraps: bool,
 }
 
 impl LaidOutLine {
     pub fn plain(
-        bounds: Bounds<Pixels>,
+        mut bounds: Bounds<Pixels>,
         line_height: Pixels,
         wrapped: Arc<WrappedLine>,
         projection: ProjectedLine,
         inline_math_images: Vec<(Range<usize>, GpuiMathImage)>,
         text_align: TextAlign,
     ) -> Self {
-        let rows = extract_plain_visual_rows(&wrapped, &projection.display_text);
+        let lh_f: f32 = line_height.into();
+        let (mut rows, custom_wraps) =
+            extract_plain_visual_rows(&wrapped, &projection.display_text, &projection.inline_maths);
+        let total_h = apply_row_heights(&mut rows, lh_f, &inline_math_images);
+        bounds.size.height = px(total_h);
         Self {
             bounds,
             line_height,
@@ -133,7 +143,23 @@ impl LaidOutLine {
             inline_math_images,
             text_align,
             rows,
+            custom_wraps,
         }
+    }
+
+    pub fn has_custom_row_layout(&self) -> bool {
+        let lh_f: f32 = self.line_height.into();
+        self.custom_wraps
+            || self.rows.iter().any(|r| {
+                r.justified_words.is_some() || (r.height - lh_f).abs() > 0.25
+            })
+    }
+
+    pub fn total_height(&self) -> f32 {
+        self.rows
+            .last()
+            .map(|r| r.y_offset + r.height)
+            .unwrap_or_else(|| f32::from(self.line_height))
     }
 
     pub fn visual_row_for_index(&self, disp_idx: usize) -> usize {
@@ -167,8 +193,37 @@ impl LaidOutLine {
         }
     }
 
+    /// Computes local horizontal X offset for `disp_idx` specifically on `row_idx`
+    /// (allowing `disp_idx == row.display_range.end` without jumping to the next row).
+    pub fn x_for_index_in_row(&self, row_idx: usize, disp_idx: usize) -> f32 {
+        let Some(row) = self.rows.get(row_idx) else {
+            return 0.0;
+        };
+        let idx = disp_idx.clamp(row.display_range.start, row.display_range.end);
+        if let Some(words) = &row.justified_words {
+            for w in words {
+                if idx < w.display_range.start {
+                    return w.x;
+                }
+                if idx <= w.display_range.end {
+                    let local = idx - w.display_range.start;
+                    let wx: f32 = w.shaped.x_for_index(local).into();
+                    return w.x + wx;
+                }
+            }
+            return words.last().map_or(0.0, |last| last.x + last.width);
+        }
+        let row_start_x = self
+            .wrapped
+            .unwrapped_layout
+            .x_for_index(row.display_range.start);
+        let align_offset = self.row_align_offset_x(row);
+        align_offset
+            + f32::from((self.wrapped.unwrapped_layout.x_for_index(idx) - row_start_x).max(px(0.0)))
+    }
+
     /// Returns the local (origin-relative) pixel position of `disp_idx` within this laid-out line,
-    /// accounting for inter-word justification and Left/Center/Right text alignment.
+    /// accounting for inter-word justification, Left/Center/Right alignment, and dynamic row heights.
     pub fn position_for_index(&self, disp_idx: usize) -> Option<Point<Pixels>> {
         if self.projection.display_text.is_empty() {
             let avail_w: f32 = self.bounds.size.width.into();
@@ -182,28 +237,8 @@ impl LaidOutLine {
         let idx = disp_idx.min(self.projection.display_text.len());
         let row_idx = self.visual_row_for_index(idx);
         let row = self.rows.get(row_idx)?;
-        let y = px(row_idx as f32 * f32::from(self.line_height));
-
-        if let Some(words) = &row.justified_words {
-            for w in words {
-                if idx < w.display_range.start {
-                    return Some(point(px(w.x), y));
-                }
-                if idx <= w.display_range.end {
-                    let local = idx - w.display_range.start;
-                    let wx: f32 = w.shaped.x_for_index(local).into();
-                    return Some(point(px(w.x + wx), y));
-                }
-            }
-            if let Some(last) = words.last() {
-                return Some(point(px(last.x + last.width), y));
-            }
-            return Some(point(px(0.0), y));
-        }
-
-        let row_start_x = self.wrapped.unwrapped_layout.x_for_index(row.display_range.start);
-        let align_offset = px(self.row_align_offset_x(row));
-        let x = align_offset + (self.wrapped.unwrapped_layout.x_for_index(idx) - row_start_x).max(px(0.0));
+        let y = px(row.y_offset);
+        let x = px(self.x_for_index_in_row(row_idx, idx));
         Some(point(x, y))
     }
 
@@ -257,8 +292,12 @@ impl LaidOutLine {
     }
 
     pub fn closest_index_for_position(&self, local: Point<Pixels>) -> usize {
-        let lh_f = f32::from(self.line_height).max(1.0);
-        let row_idx = (f32::from(local.y).max(0.0) / lh_f) as usize;
+        let yf = f32::from(local.y).max(0.0);
+        let row_idx = self
+            .rows
+            .iter()
+            .position(|r| yf < r.y_offset + r.height)
+            .unwrap_or_else(|| self.rows.len().saturating_sub(1));
         self.closest_index_for_row_and_x(row_idx, local.x)
     }
 }
@@ -531,9 +570,14 @@ impl LayoutSnapshot {
                 let pos = line
                     .position_for_index(disp)
                     .unwrap_or_else(|| point(px(0.0), px(0.0)));
+                let row_h = line
+                    .rows
+                    .get(line.visual_row_for_index(disp))
+                    .map(|r| px(r.height))
+                    .unwrap_or(line.line_height);
                 return Some(Bounds::new(
                     line.bounds.origin + pos,
-                    size(px(2.0), line.line_height),
+                    size(px(2.0), row_h),
                 ));
             }
         }
@@ -1548,22 +1592,21 @@ impl Element for MarkdownEditorElement {
                         );
                         let wrapped =
                             shape_single_line(window, &shaped_text, font_size, &runs, content_width);
-                        let total_h: f32 = wrapped.size(px(lh)).height.into();
                         let screen_y = viewport_top + cursor_y - scroll_y;
+                        let inline_math_images = collect_inline_math_images(&proj, &math_slots_rendered);
                         let line_bounds = Bounds::new(
                             point(px(content_left), px(screen_y)),
-                            size(px(content_width), px(total_h)),
+                            size(px(content_width), px(lh)),
                         );
-
-                        let inline_math_images = collect_inline_math_images(&proj, &math_slots_rendered);
                         let laid_out = LaidOutLine::plain(
                             line_bounds,
                             px(lh),
-                            wrapped.clone(),
+                            wrapped,
                             proj,
                             inline_math_images,
                             TextAlign::Left,
                         );
+                        let total_h = laid_out.total_height();
 
                         if screen_y + total_h >= viewport_top - 60.0
                             && screen_y <= viewport_bottom + 60.0
@@ -1580,13 +1623,16 @@ impl Element for MarkdownEditorElement {
                                 &mut overlay_items,
                                 &mut snapshot.caret_bounds,
                             );
-                            text_items.push(PaintItem::Line {
-                                origin: line_bounds.origin,
-                                line_height: px(lh),
-                                align: TextAlign::Left,
-                                bounds: Some(line_bounds),
-                                wrapped,
-                            });
+                            paint_laid_out_line_text(
+                                window,
+                                &laid_out,
+                                font_size,
+                                &runs,
+                                base_color,
+                                &theme,
+                                &mut background_items,
+                                &mut text_items,
+                            );
                             paint_inline_math_slots(&laid_out, &mut overlay_items);
                             if *level <= 2 {
                                 background_items.push(PaintItem::Quad(fill(
@@ -1695,6 +1741,7 @@ impl Element for MarkdownEditorElement {
 
                         let block_top_screen_y = viewport_top + cursor_y - scroll_y;
                         let mut block_total_h = 0.0_f32;
+                        let mut first_row_h: Option<f32> = None;
 
                         for proj in segments {
                             let (shaped_text, runs) = build_runs_for_projection(
@@ -1711,7 +1758,9 @@ impl Element for MarkdownEditorElement {
                                 &runs,
                                 avail_width,
                             );
-                            let rows = build_visual_rows(
+                            let inline_math_images =
+                                collect_inline_math_images(&proj, &math_slots_rendered);
+                            let (mut rows, custom_wraps) = build_visual_rows(
                                 window,
                                 &wrapped,
                                 &proj,
@@ -1721,14 +1770,16 @@ impl Element for MarkdownEditorElement {
                                 space_width,
                                 justify,
                             );
-                            let seg_h = (rows.len().max(1) as f32) * body_line_height;
+                            let seg_h =
+                                apply_row_heights(&mut rows, body_line_height, &inline_math_images);
+                            if first_row_h.is_none() {
+                                first_row_h = rows.first().map(|r| r.height);
+                            }
                             let seg_screen_y = viewport_top + cursor_y - scroll_y;
                             let line_bounds = Bounds::new(
                                 point(px(content_left + indent_px), px(seg_screen_y)),
                                 size(px(avail_width), px(seg_h)),
                             );
-                            let inline_math_images =
-                                collect_inline_math_images(&proj, &math_slots_rendered);
                             let laid_out = LaidOutLine {
                                 bounds: line_bounds,
                                 line_height: px(body_line_height),
@@ -1737,6 +1788,7 @@ impl Element for MarkdownEditorElement {
                                 inline_math_images,
                                 text_align: TextAlign::Left,
                                 rows,
+                                custom_wraps,
                             };
 
                             if seg_screen_y + seg_h >= viewport_top - 60.0
@@ -1778,6 +1830,7 @@ impl Element for MarkdownEditorElement {
                             && block_top_screen_y <= viewport_bottom + 60.0
                         {
                             let screen_y = block_top_screen_y;
+                            let marker_row_h = first_row_h.unwrap_or(body_line_height);
                             let total_h = block_total_h.max(body_line_height);
                             match &block.kind {
                                 VisualBlockKind::BlockQuote { depth, .. } => {
@@ -1806,7 +1859,7 @@ impl Element for MarkdownEditorElement {
                                     let marker_x = content_left + (*depth as f32) * 22.0 + 4.0;
                                     if let Some(checked) = task {
                                         let box_size = 15.0;
-                                        let box_y = screen_y + (body_line_height - box_size) * 0.5;
+                                        let box_y = screen_y + (marker_row_h - box_size) * 0.5;
                                         let cb_bounds = Bounds::new(
                                             point(px(marker_x), px(box_y)),
                                             size(px(box_size), px(box_size)),
@@ -1884,7 +1937,10 @@ impl Element for MarkdownEditorElement {
                                             24.0,
                                         );
                                         text_items.push(PaintItem::Line {
-                                            origin: point(px(marker_x - 2.0), px(screen_y)),
+                                            origin: point(
+                                                px(marker_x - 2.0),
+                                                px(screen_y + (marker_row_h - body_line_height) * 0.5),
+                                            ),
                                             line_height: px(body_line_height),
                                             align: TextAlign::Left,
                                             bounds: None,
@@ -1893,7 +1949,7 @@ impl Element for MarkdownEditorElement {
                                     } else {
                                         // Crisp circular bullet dot.
                                         let dot = 5.5;
-                                        let dot_y = screen_y + (body_line_height - dot) * 0.5;
+                                        let dot_y = screen_y + (marker_row_h - dot) * 0.5;
                                         let dot_bounds = Bounds::new(
                                             point(px(marker_x + 6.0), px(dot_y)),
                                             size(px(dot), px(dot)),
@@ -2980,9 +3036,22 @@ impl Element for MarkdownEditorElement {
                                             &seg.runs,
                                             inner_w,
                                         );
-                                        let sh: f32 = wrapped.size(px(cell_lh)).height.into();
+                                        let (mut rows, custom_wraps) = extract_plain_visual_rows(
+                                            &wrapped,
+                                            &seg.proj.display_text,
+                                            &seg.proj.inline_maths,
+                                        );
+                                        let sh = apply_row_heights(&mut rows, cell_lh, &seg.math_imgs);
                                         total_cell_h += sh;
-                                        seg_shapes.push((seg.proj, wrapped, sh, seg.math_imgs));
+                                        seg_shapes.push((
+                                            seg.proj,
+                                            wrapped,
+                                            seg.runs,
+                                            rows,
+                                            custom_wraps,
+                                            sh,
+                                            seg.math_imgs,
+                                        ));
                                     }
                                     row_h = row_h.max(total_cell_h + cell_pad_y * 2.0);
                                     shaped_row.push((cell.focus_byte, seg_shapes));
@@ -3056,19 +3125,21 @@ impl Element for MarkdownEditorElement {
                                     let text_w = (col_w - cell_pad_x * 2.0).max(24.0);
                                     let mut seg_y = row_sy + cell_pad_y;
 
-                                    for (proj, wrapped, seg_h, math_imgs) in seg_shapes {
+                                    for (proj, wrapped, seg_runs, rows, custom_wraps, seg_h, math_imgs) in seg_shapes {
                                         let seg_bounds = Bounds::new(
                                             point(px(cell_x + cell_pad_x), px(seg_y)),
                                             size(px(text_w), px(seg_h)),
                                         );
-                                        let laid_out = LaidOutLine::plain(
-                                            seg_bounds,
-                                            px(cell_lh),
-                                            wrapped.clone(),
-                                            proj,
-                                            math_imgs,
-                                            align,
-                                        );
+                                        let laid_out = LaidOutLine {
+                                            bounds: seg_bounds,
+                                            line_height: px(cell_lh),
+                                            wrapped,
+                                            projection: proj,
+                                            inline_math_images: math_imgs,
+                                            text_align: align,
+                                            rows,
+                                            custom_wraps,
+                                        };
                                         if row_visible {
                                             paint_line_selection_and_caret(
                                                 &laid_out,
@@ -3082,13 +3153,16 @@ impl Element for MarkdownEditorElement {
                                                 &mut overlay_items,
                                                 &mut snapshot.caret_bounds,
                                             );
-                                            text_items.push(PaintItem::Line {
-                                                origin: seg_bounds.origin,
-                                                line_height: px(cell_lh),
-                                                align,
-                                                bounds: Some(seg_bounds),
-                                                wrapped,
-                                            });
+                                            paint_laid_out_line_text(
+                                                window,
+                                                &laid_out,
+                                                table_font_size,
+                                                &seg_runs,
+                                                theme.text,
+                                                &theme,
+                                                &mut background_items,
+                                                &mut text_items,
+                                            );
                                             paint_inline_math_slots(
                                                 &laid_out,
                                                 &mut overlay_items,
@@ -3715,17 +3789,42 @@ fn measure_space_width(window: &Window, font_size: f32, color: Hsla) -> f32 {
     (w / 4.0).max(3.5)
 }
 
-fn extract_wrapped_row_ranges(wrapped: &WrappedLine, display_len: usize) -> Vec<Range<usize>> {
+fn extract_wrapped_row_ranges(
+    wrapped: &WrappedLine,
+    display_len: usize,
+    inline_maths: &[crate::markdown::InlineMathSlot],
+) -> (Vec<Range<usize>>, bool) {
     if display_len == 0 {
-        return std::iter::once(0..0).collect();
+        return (vec![0..0], false);
     }
     let mut rows = Vec::with_capacity(wrapped.wrap_boundaries().len() + 1);
     let mut row_start = 0;
+    let mut adjusted = false;
     for wb in wrapped.wrap_boundaries() {
         if let Some(run) = wrapped.runs().get(wb.run_ix)
             && let Some(glyph) = run.glyphs.get(wb.glyph_ix)
         {
-            let idx = glyph.index.min(display_len);
+            let mut idx = glyph.index.min(display_len);
+            // Never tear an inline math NBSP slot across two visual rows: snap any wrap
+            // boundary landing inside a math slot backward to the start of that slot.
+            if let Some(slot) = inline_maths
+                .iter()
+                .find(|s| s.display_range.start < idx && idx < s.display_range.end)
+            {
+                if slot.display_range.start > row_start {
+                    idx = slot.display_range.start;
+                    adjusted = true;
+                } else {
+                    // The math slot itself starts at `row_start` and exceeds line width;
+                    // keep it intact on this row and wrap right after it if more text follows.
+                    if slot.display_range.end < display_len {
+                        idx = slot.display_range.end;
+                        adjusted = true;
+                    } else {
+                        continue;
+                    }
+                }
+            }
             if idx > row_start {
                 rows.push(row_start..idx);
                 row_start = idx;
@@ -3733,11 +3832,16 @@ fn extract_wrapped_row_ranges(wrapped: &WrappedLine, display_len: usize) -> Vec<
         }
     }
     rows.push(row_start..display_len);
-    rows
+    (rows, adjusted)
 }
 
-fn extract_plain_visual_rows(wrapped: &WrappedLine, display_text: &str) -> Vec<VisualRow> {
-    extract_wrapped_row_ranges(wrapped, display_text.len())
+fn extract_plain_visual_rows(
+    wrapped: &WrappedLine,
+    display_text: &str,
+    inline_maths: &[crate::markdown::InlineMathSlot],
+) -> (Vec<VisualRow>, bool) {
+    let (ranges, adjusted) = extract_wrapped_row_ranges(wrapped, display_text.len(), inline_maths);
+    let rows = ranges
         .into_iter()
         .map(|range| {
             let trimmed_end = range.start + display_text[range.clone()].trim_end_matches(' ').len();
@@ -3745,9 +3849,38 @@ fn extract_plain_visual_rows(wrapped: &WrappedLine, display_text: &str) -> Vec<V
                 display_range: range,
                 trimmed_end,
                 justified_words: None,
+                y_offset: 0.0,
+                height: 0.0,
             }
         })
-        .collect()
+        .collect();
+    (rows, adjusted)
+}
+
+/// Computes cumulative per-row `y_offset` and `height`, expanding any visual row that
+/// contains tall inline math so fractions, radicals, and scripts never clip or collide
+/// with adjacent lines. Returns the total height of all rows.
+fn apply_row_heights(
+    rows: &mut [VisualRow],
+    base_line_height: f32,
+    inline_math_images: &[(Range<usize>, GpuiMathImage)],
+) -> f32 {
+    let mut y = 0.0_f32;
+    let row_count = rows.len();
+    for (r_idx, row) in rows.iter_mut().enumerate() {
+        let mut h = base_line_height;
+        for (disp_range, img) in inline_math_images {
+            let on_this_row = disp_range.start >= row.display_range.start
+                && (disp_range.start < row.display_range.end || r_idx + 1 == row_count);
+            if on_this_row {
+                h = h.max(img.logical_height + 4.0);
+            }
+        }
+        row.y_offset = y;
+        row.height = h;
+        y += h;
+    }
+    y.max(base_line_height)
 }
 
 fn style_at(proj: &ProjectedLine, disp_byte: usize) -> InlineStyle {
@@ -3793,12 +3926,13 @@ fn build_visual_rows(
     avail_width: f32,
     space_width: f32,
     justify: bool,
-) -> Vec<VisualRow> {
+) -> (Vec<VisualRow>, bool) {
     let display_text = &proj.display_text;
-    let raw_ranges = extract_wrapped_row_ranges(wrapped, display_text.len());
+    let (raw_ranges, adjusted) =
+        extract_wrapped_row_ranges(wrapped, display_text.len(), &proj.inline_maths);
     let num_rows = raw_ranges.len();
     if !justify || num_rows <= 1 || display_text.is_empty() {
-        return raw_ranges
+        let rows = raw_ranges
             .into_iter()
             .map(|range| {
                 let trimmed_end =
@@ -3807,9 +3941,12 @@ fn build_visual_rows(
                     display_range: range,
                     trimmed_end,
                     justified_words: None,
+                    y_offset: 0.0,
+                    height: 0.0,
                 }
             })
             .collect();
+        return (rows, adjusted);
     }
 
     let bytes = display_text.as_bytes();
@@ -3887,10 +4024,12 @@ fn build_visual_rows(
             display_range: range,
             trimmed_end,
             justified_words,
+            y_offset: 0.0,
+            height: 0.0,
         });
     }
 
-    rows
+    (rows, adjusted)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3904,8 +4043,7 @@ fn paint_laid_out_line_text(
     background_items: &mut Vec<PaintItem>,
     text_items: &mut Vec<PaintItem>,
 ) {
-    let has_justified = line.rows.iter().any(|r| r.justified_words.is_some());
-    if !has_justified {
+    if !line.has_custom_row_layout() {
         text_items.push(PaintItem::Line {
             origin: line.bounds.origin,
             line_height: line.line_height,
@@ -3921,8 +4059,9 @@ fn paint_laid_out_line_text(
     let underline_y = lh_f * 0.78;
     let strike_y = lh_f * 0.52;
 
-    for (row_idx, row) in line.rows.iter().enumerate() {
-        let row_y = line.bounds.top() + px(row_idx as f32 * lh_f);
+    for row in &line.rows {
+        // Vertically center the text line inside expanded rows (e.g. rows with tall inline fractions).
+        let row_y = line.bounds.top() + px(row.y_offset + (row.height - lh_f) * 0.5);
         if let Some(words) = &row.justified_words {
             for (w_idx, w) in words.iter().enumerate() {
                 text_items.push(PaintItem::ShapedSegment {
@@ -3971,8 +4110,9 @@ fn paint_laid_out_line_text(
                 &row_runs,
                 None,
             ));
+            let align_x = line.row_align_offset_x(row);
             text_items.push(PaintItem::ShapedSegment {
-                origin: point(line.bounds.left(), row_y),
+                origin: point(line.bounds.left() + px(align_x), row_y),
                 line_height: line.line_height,
                 shaped,
             });
@@ -4046,10 +4186,16 @@ fn paint_line_selection_and_caret(
         let rel_pos = line
             .position_for_index(disp)
             .unwrap_or_else(|| point(px(0.0), px(0.0)));
+        let lh_f: f32 = line.line_height.into();
+        let row_h = line
+            .rows
+            .get(line.visual_row_for_index(disp))
+            .map_or(lh_f, |r| r.height);
+        let caret_y_offset = (row_h - lh_f) * 0.5 + 2.0;
         let caret_rect = Bounds::new(
             point(
                 line.bounds.left() + rel_pos.x,
-                line.bounds.top() + rel_pos.y + px(2.0),
+                line.bounds.top() + rel_pos.y + px(caret_y_offset),
             ),
             size(px(2.0), (line.line_height - px(4.0)).max(px(12.0))),
         );
@@ -4068,64 +4214,61 @@ fn paint_range_rects(
     color: Hsla,
     out: &mut Vec<PaintItem>,
 ) {
-    if disp_range.is_empty() {
+    if disp_range.is_empty() || line.rows.is_empty() {
         return;
     }
-    let Some(start_pos) = line.position_for_index(disp_range.start) else {
-        return;
-    };
-    let Some(end_pos) = line.position_for_index(disp_range.end) else {
-        return;
-    };
-
-    let lh_f: f32 = line.line_height.into();
-    let start_row = (f32::from(start_pos.y) / lh_f).round() as usize;
-    let end_row = (f32::from(end_pos.y) / lh_f).round() as usize;
+    let start_row = line.visual_row_for_index(disp_range.start);
+    let end_row = line.visual_row_for_index(disp_range.end);
+    let start_x = line.x_for_index_in_row(start_row, disp_range.start);
+    let end_x = line.x_for_index_in_row(end_row, disp_range.end);
 
     if start_row == end_row {
-        let w = (end_pos.x - start_pos.x).max(px(4.0));
+        let row = &line.rows[start_row];
+        let w = (end_x - start_x).max(4.0);
         out.push(PaintItem::Quad(
             fill(
                 Bounds::new(
                     point(
-                        line.bounds.left() + start_pos.x,
-                        line.bounds.top() + start_pos.y,
+                        line.bounds.left() + px(start_x),
+                        line.bounds.top() + px(row.y_offset),
                     ),
-                    size(w, line.line_height),
+                    size(px(w), px(row.height)),
                 ),
                 color,
             )
             .corner_radii(px(2.0)),
         ));
     } else {
-        let total_w = line.bounds.size.width;
+        let total_w: f32 = line.bounds.size.width.into();
         // First wrapped row
+        let first = &line.rows[start_row];
         out.push(PaintItem::Quad(fill(
             Bounds::new(
                 point(
-                    line.bounds.left() + start_pos.x,
-                    line.bounds.top() + start_pos.y,
+                    line.bounds.left() + px(start_x),
+                    line.bounds.top() + px(first.y_offset),
                 ),
-                size((total_w - start_pos.x).max(px(4.0)), line.line_height),
+                size(px((total_w - start_x).max(4.0)), px(first.height)),
             ),
             color,
         )));
         // Middle full rows
-        for row in (start_row + 1)..end_row {
+        for row in &line.rows[(start_row + 1)..end_row] {
             out.push(PaintItem::Quad(fill(
                 Bounds::new(
-                    point(line.bounds.left(), line.bounds.top() + px(row as f32 * lh_f)),
-                    size(total_w, line.line_height),
+                    point(line.bounds.left(), line.bounds.top() + px(row.y_offset)),
+                    size(px(total_w), px(row.height)),
                 ),
                 color,
             )));
         }
         // Last wrapped row
-        if end_pos.x > px(0.0) {
+        if end_x > 0.0 {
+            let last = &line.rows[end_row];
             out.push(PaintItem::Quad(fill(
                 Bounds::new(
-                    point(line.bounds.left(), line.bounds.top() + end_pos.y),
-                    size(end_pos.x, line.line_height),
+                    point(line.bounds.left(), line.bounds.top() + px(last.y_offset)),
+                    size(px(end_x), px(last.height)),
                 ),
                 color,
             )));
@@ -4147,21 +4290,20 @@ fn collect_inline_math_images(
 }
 
 fn paint_inline_math_slots(line: &LaidOutLine, overlay_items: &mut Vec<PaintItem>) {
-    let lh_f: f32 = line.line_height.into();
     for (disp_range, img) in &line.inline_math_images {
-        let Some(p_start) = line.position_for_index(disp_range.start) else {
+        let row_idx = line.visual_row_for_index(disp_range.start);
+        let Some(row) = line.rows.get(row_idx) else {
             continue;
         };
-        let Some(p_end) = line.position_for_index(disp_range.end) else {
-            continue;
-        };
-        let slot_w: f32 = (p_end.x - p_start.x).into();
+        let start_x = line.x_for_index_in_row(row_idx, disp_range.start);
+        let end_x = line.x_for_index_in_row(row_idx, disp_range.end);
+        let slot_w = (end_x - start_x).max(img.logical_width);
         let draw_x: f32 = f32::from(line.bounds.left())
-            + f32::from(p_start.x)
+            + start_x
             + ((slot_w - img.logical_width) * 0.5).max(0.0);
         let draw_y: f32 = f32::from(line.bounds.top())
-            + f32::from(p_start.y)
-            + (lh_f - img.logical_height) * 0.5;
+            + row.y_offset
+            + (row.height - img.logical_height) * 0.5;
         overlay_items.push(PaintItem::Image {
             bounds: Bounds::new(
                 point(px(draw_x), px(draw_y)),
@@ -4174,55 +4316,57 @@ fn paint_inline_math_slots(line: &LaidOutLine, overlay_items: &mut Vec<PaintItem
 }
 
 fn register_link_hitboxes(line: &LaidOutLine, hit_regions: &mut Vec<HitRegion>) {
-    let lh_f: f32 = line.line_height.into();
+    if line.rows.is_empty() {
+        return;
+    }
     let line_w: f32 = line.bounds.size.width.into();
     for link in &line.projection.links {
-        if let (Some(p0), Some(p1)) = (
-            line.position_for_index(link.display_range.start),
-            line.position_for_index(link.display_range.end),
-        ) {
-            let y0: f32 = p0.y.into();
-            let y1: f32 = p1.y.into();
-            if (y1 - y0).abs() < lh_f * 0.5 {
-                let w = (p1.x - p0.x).max(px(12.0));
+        let start_row = line.visual_row_for_index(link.display_range.start);
+        let end_row = line.visual_row_for_index(link.display_range.end);
+        let x0 = line.x_for_index_in_row(start_row, link.display_range.start);
+        let x1 = line.x_for_index_in_row(end_row, link.display_range.end);
+        if start_row == end_row {
+            let row = &line.rows[start_row];
+            let w = (x1 - x0).max(12.0);
+            hit_regions.push(HitRegion::Link {
+                bounds: Bounds::new(
+                    point(line.bounds.left() + px(x0), line.bounds.top() + px(row.y_offset)),
+                    size(px(w), px(row.height)),
+                ),
+                url: link.url.clone(),
+            });
+        } else {
+            // Multi-line wrapped link: emit one hitbox per visual line segment.
+            let first = &line.rows[start_row];
+            let first_w = (line_w - x0).max(12.0);
+            hit_regions.push(HitRegion::Link {
+                bounds: Bounds::new(
+                    point(
+                        line.bounds.left() + px(x0),
+                        line.bounds.top() + px(first.y_offset),
+                    ),
+                    size(px(first_w), px(first.height)),
+                ),
+                url: link.url.clone(),
+            });
+            for row in &line.rows[(start_row + 1)..end_row] {
                 hit_regions.push(HitRegion::Link {
                     bounds: Bounds::new(
-                        point(line.bounds.left() + p0.x, line.bounds.top() + p0.y),
-                        size(w, line.line_height),
+                        point(line.bounds.left(), line.bounds.top() + px(row.y_offset)),
+                        size(px(line_w), px(row.height)),
                     ),
                     url: link.url.clone(),
                 });
-            } else {
-                // Multi-line wrapped link: emit one hitbox per visual line segment.
-                let first_w = (line_w - f32::from(p0.x)).max(12.0);
+            }
+            if x1 > 0.5 {
+                let last = &line.rows[end_row];
                 hit_regions.push(HitRegion::Link {
                     bounds: Bounds::new(
-                        point(line.bounds.left() + p0.x, line.bounds.top() + p0.y),
-                        size(px(first_w), line.line_height),
+                        point(line.bounds.left(), line.bounds.top() + px(last.y_offset)),
+                        size(px(x1.max(12.0)), px(last.height)),
                     ),
                     url: link.url.clone(),
                 });
-                let mut mid_y = y0 + lh_f;
-                while mid_y + lh_f * 0.5 < y1 {
-                    hit_regions.push(HitRegion::Link {
-                        bounds: Bounds::new(
-                            point(line.bounds.left(), line.bounds.top() + px(mid_y)),
-                            size(px(line_w), line.line_height),
-                        ),
-                        url: link.url.clone(),
-                    });
-                    mid_y += lh_f;
-                }
-                let end_x: f32 = p1.x.into();
-                if end_x > 0.5 {
-                    hit_regions.push(HitRegion::Link {
-                        bounds: Bounds::new(
-                            point(line.bounds.left(), line.bounds.top() + p1.y),
-                            size(px(end_x.max(12.0)), line.line_height),
-                        ),
-                        url: link.url.clone(),
-                    });
-                }
             }
         }
     }
@@ -5286,5 +5430,57 @@ mod tests {
         // Dragging midpoint maps to half of max_scroll.
         let mid_top = sb_top.track_top + (sb_top.track_height - sb_top.thumb_height) * 0.5;
         assert!((sb_top.scroll_y_for_thumb_top(mid_top) - 600.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn apply_row_heights_expands_only_rows_with_tall_inline_math() {
+        let mut rows = vec![
+            VisualRow {
+                display_range: 0..20,
+                trimmed_end: 19,
+                justified_words: None,
+                y_offset: 0.0,
+                height: 0.0,
+            },
+            VisualRow {
+                display_range: 20..50,
+                trimmed_end: 49,
+                justified_words: None,
+                y_offset: 0.0,
+                height: 0.0,
+            },
+            VisualRow {
+                display_range: 50..70,
+                trimmed_end: 70,
+                justified_words: None,
+                y_offset: 0.0,
+                height: 0.0,
+            },
+        ];
+
+        let rendered_math = crate::math::MathEngine::global()
+            .render_latex(
+                r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
+                crate::math::MathRenderOptions {
+                    font_size_px: 16.0,
+                    display_mode: false,
+                    ..Default::default()
+                },
+            )
+            .expect("render inline quadratic formula");
+        let img = rendered_math_to_gpui(&rendered_math).expect("gpui image");
+        let tall_h = img.logical_height;
+        assert!(tall_h > 26.4, "expected tall fraction > 26.4px, got {tall_h}");
+
+        let base_lh = 26.4_f32;
+        let total = apply_row_heights(&mut rows, base_lh, &[(25..40, img)]);
+
+        assert!((rows[0].y_offset - 0.0).abs() < 0.01);
+        assert!((rows[0].height - base_lh).abs() < 0.01);
+        assert!((rows[1].y_offset - base_lh).abs() < 0.01);
+        assert!((rows[1].height - (tall_h + 4.0)).abs() < 0.01);
+        assert!((rows[2].y_offset - (base_lh + tall_h + 4.0)).abs() < 0.01);
+        assert!((rows[2].height - base_lh).abs() < 0.01);
+        assert!((total - (base_lh * 2.0 + tall_h + 4.0)).abs() < 0.01);
     }
 }

@@ -242,3 +242,52 @@ fn extended_engineering_and_ams_latex_macros_compile_cleanly() {
             .unwrap_or_else(|e| panic!("failed to validate `{latex}`: {e}"));
     }
 }
+
+#[test]
+fn inline_math_fractions_and_tall_expressions_are_not_vertically_clipped() {
+    let engine = MathEngine::global();
+    let opts = MathRenderOptions {
+        font_size_px: 16.0,
+        color_rgb: (30, 35, 45),
+        scale_factor: 2.0,
+        display_mode: false,
+    };
+
+    let cases = [
+        r"e^{i\pi} + 1 = 0",
+        r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
+        r"a, b \in \mathbb{R}",
+        r"\sum_{k=1}^{n} \frac{1}{k^2}",
+        r"\frac{a}{b + \frac{c}{d}}",
+    ];
+
+    for latex in cases {
+        let rendered = engine
+            .render_latex(latex, opts)
+            .unwrap_or_else(|e| panic!("failed to render inline `{latex}`: {e}"));
+        let w = rendered.width_px as usize;
+        let h = rendered.height_px as usize;
+        assert!(w > 8 && h > 8, "unexpectedly small render for `{latex}`: {w}x{h}");
+
+        let row_has_ink = |row: usize| -> bool {
+            let start = row * w * 4;
+            let end = start + w * 4;
+            rendered.rgba_premultiplied[start..end]
+                .chunks_exact(4)
+                .any(|px| px[3] > 20)
+        };
+
+        assert!(
+            !row_has_ink(0),
+            "top edge clipped for inline `{latex}` ({:.1}x{:.1} logical px)",
+            rendered.logical_width,
+            rendered.logical_height
+        );
+        assert!(
+            !row_has_ink(h - 1),
+            "bottom edge clipped for inline `{latex}` ({:.1}x{:.1} logical px)",
+            rendered.logical_width,
+            rendered.logical_height
+        );
+    }
+}
