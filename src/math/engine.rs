@@ -530,18 +530,18 @@ fn normalize_typst_for_0_15(typst: &str) -> String {
                 start > 0 && matches!(bytes[start - 1], b'.' | b'#');
 
             if !preceded_by_dot_or_hash {
-                if followed_by_lparen {
-                    if let Some(fn_repl) = match ident {
+                if followed_by_lparen
+                    && let Some(fn_repl) = match ident {
                         "set" => Some("mitexset"),
                         "Set" => Some("mitexSet"),
                         "brace" => Some("mitexbrace"),
                         "brack" => Some("mitexbrack"),
                         "atop" => Some("mitexatop"),
                         _ => None,
-                    } {
-                        out.push_str(fn_repl);
-                        continue;
                     }
+                {
+                    out.push_str(fn_repl);
+                    continue;
                 }
                 if let Some(sym_repl) = map_typst_0_12_symbol(ident) {
                     out.push_str(sym_repl);

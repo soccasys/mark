@@ -315,11 +315,9 @@ pub fn parse_front_matter(source: &str) -> Option<FrontMatter> {
                 }),
                 None => {}
             },
-            "docx_template" => {
-                if !val.is_empty() {
-                    fm.docx_template = Some(val.to_string());
-                    fm.docx_template_line = Some(entry.line_idx);
-                }
+            "docx_template" if !val.is_empty() => {
+                fm.docx_template = Some(val.to_string());
+                fm.docx_template_line = Some(entry.line_idx);
             }
             _ => {
                 // Unknown user keys (e.g. `tags`, `draft`, `layout`) are preserved cleanly with zero warnings.

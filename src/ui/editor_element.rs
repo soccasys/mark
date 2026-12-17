@@ -3949,7 +3949,7 @@ fn extract_wrapped_row_ranges(
     inline_maths: &[crate::markdown::InlineMathSlot],
 ) -> (Vec<Range<usize>>, bool) {
     if display_len == 0 {
-        return (vec![0..0], false);
+        return (std::iter::once(0..0).collect(), false);
     }
     let mut rows = Vec::with_capacity(wrapped.wrap_boundaries().len() + 1);
     let mut row_start = 0;

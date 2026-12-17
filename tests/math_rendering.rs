@@ -273,7 +273,9 @@ fn inline_math_fractions_and_tall_expressions_are_not_vertically_clipped() {
             let start = row * w * 4;
             let end = start + w * 4;
             rendered.rgba_premultiplied[start..end]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|px| px[3] > 20)
         };
 

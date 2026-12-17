@@ -370,7 +370,7 @@ pub(crate) fn merge_settings_xml(
     let mut out = template_settings.to_string();
 
     // Remove stripped elements in reverse byte order so earlier ranges stay valid.
-    remove_ranges.sort_by(|a, b| b.start.cmp(&a.start));
+    remove_ranges.sort_by_key(|a| std::cmp::Reverse(a.start));
     for r in remove_ranges {
         if r.start <= r.end && r.end <= out.len() {
             out.replace_range(r, "");
@@ -673,8 +673,7 @@ fn extract_sect_pr(doc_xml: &str) -> Result<ExtractedSectPr, String> {
         })
         .or_else(|| {
             doc.descendants()
-                .filter(|n| n.is_element() && n.tag_name().name() == "sectPr")
-                .last()
+                .rfind(|n| n.is_element() && n.tag_name().name() == "sectPr")
         });
 
     let mut page_layout = PageLayout::default();

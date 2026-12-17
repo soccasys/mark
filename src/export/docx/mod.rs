@@ -146,7 +146,7 @@ pub fn export_markdown_to_docx(
         tpl
     } else if let Some(ref tpl_path) = opts.template_path {
         DocxTemplate::from_file(tpl_path).map_err(DocxExportError::Template)?
-    } else if let Some(ref fm_tpl) = fm.as_ref().and_then(|f| f.docx_template.as_ref()) {
+    } else if let Some(fm_tpl) = fm.as_ref().and_then(|f| f.docx_template.as_ref()) {
         let resolved = resolve_docx_template_path(fm_tpl, opts.base_dir.as_deref());
         DocxTemplate::from_file(&resolved).map_err(DocxExportError::Template)?
     } else {
