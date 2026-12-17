@@ -16,9 +16,10 @@ use smallvec::SmallVec;
 use crate::diagram::{
     DiagramDiagnostic, MermaidCache, MermaidCacheKey, MermaidRenderOptions, RenderedDiagram,
 };
+use crate::lint::{LintDiagnostic, LintSeverity};
 use crate::markdown::{
     InlineStyle, ProjectedLine, ProseSourceLine, SyntaxHighlighter, TableAlignment, TableRow,
-    VisualBlockKind, blockquote_prefix_len, compute_column_widths, locate_in_table,
+    VisualBlock, VisualBlockKind, blockquote_prefix_len, compute_column_widths, locate_in_table,
     parse_table_grid, project_line, project_prose_block, project_table_cell,
 };
 use crate::math::{
@@ -423,6 +424,97 @@ impl ScrollbarMetrics {
     }
 }
 
+/// One diagnostic overview-ruler tick drawn along the vertical scrollbar track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollbarMarker {
+    pub bounds: Bounds<Pixels>,
+    pub severity: LintSeverity,
+    /// 1-based line number of the primary diagnostic represented by this tick.
+    pub line: usize,
+    /// 1-based column number.
+    pub col: usize,
+    /// Human-readable diagnostic summary.
+    pub message: String,
+}
+
+/// Maps document diagnostics to coalesced horizontal ticks on the scrollbar track,
+/// prioritizing `LintSeverity::Error` over `LintSeverity::Warning` when ticks overlap.
+pub fn compute_scrollbar_markers(
+    sb: &ScrollbarMetrics,
+    diagnostics: &[LintDiagnostic],
+    blocks: &[VisualBlock],
+    block_heights: &[f32],
+    total_content_height: f32,
+) -> Vec<ScrollbarMarker> {
+    if diagnostics.is_empty() || total_content_height <= 1.0 || blocks.is_empty() {
+        return Vec::new();
+    }
+
+    // Precompute block top Y offsets relative to the top of the document.
+    let mut block_tops: Vec<f32> = Vec::with_capacity(blocks.len());
+    let mut y_acc = TOP_PADDING;
+    for (idx, _) in blocks.iter().enumerate() {
+        block_tops.push(y_acc);
+        let h = block_heights.get(idx).copied().unwrap_or(26.0);
+        y_acc += h;
+    }
+
+    let marker_h = 3.0_f32;
+    let marker_w = 10.0_f32;
+    let marker_x = f32::from(sb.track_bounds.right()) - 2.0 - marker_w;
+    let usable_track = (sb.track_height - marker_h).max(1.0);
+
+    let mut raw: Vec<(f32, &LintDiagnostic)> = Vec::with_capacity(diagnostics.len());
+    for diag in diagnostics {
+        let target_line = diag.line.saturating_sub(1);
+        let block_idx = blocks
+            .partition_point(|b| b.line_range.end <= target_line)
+            .min(blocks.len() - 1);
+        let block = &blocks[block_idx];
+        let block_top = block_tops[block_idx];
+        let block_h = block_heights.get(block_idx).copied().unwrap_or(26.0);
+        let span_lines = block.line_range.len().max(1);
+        let line_in_block = target_line
+            .saturating_sub(block.line_range.start)
+            .min(span_lines - 1);
+        let doc_y = block_top + ((line_in_block as f32 + 0.5) / span_lines as f32) * block_h;
+        let ratio = (doc_y / total_content_height).clamp(0.0, 1.0);
+        let marker_y = sb.track_top + ratio * usable_track;
+        raw.push((marker_y, diag));
+    }
+
+    raw.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.line.cmp(&b.1.line))
+    });
+
+    // Coalesce markers within 4px vertically, keeping Error priority over Warning.
+    let mut merged: Vec<(f32, &LintDiagnostic)> = Vec::with_capacity(raw.len());
+    for (my, diag) in raw {
+        if let Some(last) = merged.last_mut()
+            && (my - last.0).abs() < 4.0
+        {
+            if diag.severity == LintSeverity::Error && last.1.severity != LintSeverity::Error {
+                last.1 = diag;
+            }
+            continue;
+        }
+        merged.push((my, diag));
+    }
+
+    merged
+        .into_iter()
+        .map(|(my, diag)| ScrollbarMarker {
+            bounds: Bounds::new(point(px(marker_x), px(my)), size(px(marker_w), px(marker_h))),
+            severity: diag.severity,
+            line: diag.line,
+            col: diag.col,
+            message: diag.message.clone(),
+        })
+        .collect()
+}
+
 /// Snapshot of the last rendered layout, enabling exact mouse hit-testing,
 /// caret coordinates, IME bounding boxes, scrollbar hit-testing, and scroll clamping.
 #[derive(Default)]
@@ -435,12 +527,44 @@ pub struct LayoutSnapshot {
     pub caret_bounds: Option<Bounds<Pixels>>,
     /// Present whenever `total_content_height` exceeds the viewport height.
     pub scrollbar: Option<ScrollbarMetrics>,
+    /// Diagnostic error/warning ticks rendered along the vertical scrollbar track.
+    pub scrollbar_markers: Vec<ScrollbarMarker>,
 }
 
 impl LayoutSnapshot {
     pub fn max_scroll(&self) -> f32 {
         let vh: f32 = self.viewport_bounds.size.height.into();
         (self.total_content_height - vh).max(0.0)
+    }
+
+    /// Returns the closest diagnostic scrollbar marker within ±5px vertically of `pos`
+    /// (provided `pos` is horizontally on the scrollbar track).
+    pub fn scrollbar_marker_at(&self, pos: Point<Pixels>) -> Option<&ScrollbarMarker> {
+        let sb = self.scrollbar?;
+        if !sb.track_bounds.contains(&pos) {
+            return None;
+        }
+        let py: f32 = pos.y.into();
+        let mut best: Option<(f32, &ScrollbarMarker)> = None;
+        for marker in &self.scrollbar_markers {
+            let cy = f32::from(marker.bounds.top()) + f32::from(marker.bounds.size.height) * 0.5;
+            let dist = (py - cy).abs();
+            if dist <= 5.5 {
+                let replace = match best {
+                    None => true,
+                    Some((best_d, best_m)) => {
+                        // Prefer Errors over Warnings if both are within hit tolerance.
+                        (marker.severity == LintSeverity::Error
+                            && best_m.severity != LintSeverity::Error)
+                            || (marker.severity == best_m.severity && dist < best_d)
+                    }
+                };
+                if replace {
+                    best = Some((dist, marker));
+                }
+            }
+        }
+        best.map(|(_, m)| m)
     }
 
     pub fn checkbox_at(&self, pos: Point<Pixels>) -> Option<usize> {
@@ -3420,6 +3544,36 @@ impl Element for MarkdownEditorElement {
                     fill(sb.thumb_bounds, theme.muted.opacity(thumb_alpha))
                         .corner_radii(px(radius)),
                 ));
+
+                // VS Code-style error/warning overview markers along the scrollbar track.
+                let markers = compute_scrollbar_markers(
+                    &sb,
+                    &tab.diagnostics,
+                    &parsed_ref.blocks,
+                    &height_cache.heights,
+                    snapshot.total_content_height,
+                );
+                let warn_color: Hsla = if theme.mode.is_dark() {
+                    gpui::rgb(0xf59e0b).into()
+                } else {
+                    gpui::rgb(0xd97706).into()
+                };
+                // Paint warnings first, then errors on top so errors are always unmistakably visible.
+                for marker in markers
+                    .iter()
+                    .filter(|m| m.severity == LintSeverity::Warning)
+                {
+                    overlay_items.push(PaintItem::Quad(
+                        fill(marker.bounds, warn_color.opacity(0.85)).corner_radii(px(1.5)),
+                    ));
+                }
+                for marker in markers.iter().filter(|m| m.severity == LintSeverity::Error) {
+                    overlay_items.push(PaintItem::Quad(
+                        fill(marker.bounds, theme.math_error.opacity(0.95)).corner_radii(px(1.5)),
+                    ));
+                }
+
+                snapshot.scrollbar_markers = markers;
                 snapshot.scrollbar = Some(sb);
             }
 
@@ -5482,5 +5636,67 @@ mod tests {
         assert!((rows[2].y_offset - (base_lh + tall_h + 4.0)).abs() < 0.01);
         assert!((rows[2].height - base_lh).abs() < 0.01);
         assert!((total - (base_lh * 2.0 + tall_h + 4.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn scrollbar_markers_map_lines_coalesce_nearby_and_prioritize_errors() {
+        use crate::lint::LintCategory;
+        use crate::markdown::VisualBlock;
+
+        let vp = Bounds::new(point(px(0.0), px(100.0)), size(px(900.0), px(600.0)));
+        let sb = ScrollbarMetrics::compute(vp, 2000.0, 0.0, false).expect("scrollbar expected");
+
+        let blocks = vec![
+            VisualBlock {
+                line_range: 0..10,
+                byte_range: 0..100,
+                kind: VisualBlockKind::Paragraph,
+            },
+            VisualBlock {
+                line_range: 10..20,
+                byte_range: 100..200,
+                kind: VisualBlockKind::Paragraph,
+            },
+            VisualBlock {
+                line_range: 20..30,
+                byte_range: 200..300,
+                kind: VisualBlockKind::Paragraph,
+            },
+        ];
+        let heights = vec![600.0, 700.0, 650.0];
+
+        let mk = |line: usize, severity: LintSeverity, msg: &str| LintDiagnostic {
+            file: PathBuf::from("test.md"),
+            line,
+            col: 1,
+            severity,
+            category: LintCategory::InlineMath,
+            message: msg.to_string(),
+            source: String::new(),
+            highlight_span: None,
+        };
+
+        // Two diagnostics on the same line (warning + error) should coalesce into a single Error marker,
+        // and a distant diagnostic near the bottom should produce a separate marker lower on the track.
+        let diags = vec![
+            mk(2, LintSeverity::Warning, "broken link"),
+            mk(2, LintSeverity::Error, "bad math"),
+            mk(28, LintSeverity::Warning, "missing image"),
+        ];
+
+        let markers = compute_scrollbar_markers(&sb, &diags, &blocks, &heights, 2000.0);
+        assert_eq!(markers.len(), 2, "expected 2 coalesced markers, got {markers:?}");
+        assert_eq!(markers[0].severity, LintSeverity::Error);
+        assert_eq!(markers[0].line, 2);
+        assert_eq!(markers[1].severity, LintSeverity::Warning);
+        assert_eq!(markers[1].line, 28);
+        assert!(
+            f32::from(markers[0].bounds.top()) < f32::from(markers[1].bounds.top()),
+            "earlier line should sit higher on the scrollbar track"
+        );
+        for m in &markers {
+            assert!(f32::from(m.bounds.top()) >= sb.track_top);
+            assert!(f32::from(m.bounds.bottom()) <= sb.track_top + sb.track_height + 0.5);
+        }
     }
 }

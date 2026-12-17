@@ -181,6 +181,7 @@ cargo test
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.
   - `dialog_starting_dir_prefers_active_file_parent_and_resolves_relative_paths` — verifies Open / Save As / PDF export starting-directory resolution for absolute paths, bare relative CLI filenames, nested relative paths, and untitled tabs.
   - `scrollbar_hidden_when_content_fits_viewport` & `scrollbar_geometry_and_drag_mapping_are_accurate` — verifies scrollbar visibility, thumb clamping, and drag-to-scroll mapping.
+  - `scrollbar_markers_map_lines_coalesce_nearby_and_prioritize_errors` — verifies scrollbar diagnostic tick vertical mapping across multi-block documents, 4px coalescing, and `Error`-over-`Warning` priority.
   - `apply_row_heights_expands_only_rows_with_tall_inline_math` — verifies tall inline math expands only its own visual row while preserving standard line height on sibling rows and cumulative `y_offset` alignment.
 - **Large-document profiler (`tests/perf_profile.rs`, `#[ignore]`):**
   - Run on demand against any Markdown file:
@@ -211,7 +212,7 @@ Run `cargo run` (opens `samples/welcome.md`) and verify:
 - [ ] **Inline & Display Math:** Euler's identity and the quadratic formula render inline inside prose; clicking a display equation opens the source editor + live-updating Typst preview; editing `\sqrt{\pi}` updates the preview live; pressing `Ctrl+Z` reverts it.
 - [ ] **Interactive Task Checkboxes:** Clicking `- [ ]` toggles to checked blue box with `✓`; pressing `Ctrl+Z` unchecks it.
 - [ ] **GFM Tables (In-Grid WYSIWYG):** Click directly into any cell to edit live with proportional columns, inline bold/code/links/math, and `<br>` line breaks (`Shift+Enter`); navigate cells via `Tab`/`Shift+Tab`/`Enter`/arrows; use the floating table bar (`+Row`, `−Row`, `+Col`, `−Col`, `Left`/`Center`/`Right`, `Format`, `Source`/`WYSIWYG` toggle, `Delete`) and verify every edit undoes cleanly with `Ctrl+Z`.
-- [ ] **Outline Sidebar & Scrollbar:** Clicking the top-left `☰` button in the editor viewport (or `Ctrl+\`) toggles the scrollable Outline sidebar; dragging the vertical scrollbar scrolls smoothly only while the left mouse button is held and stops immediately on release.
+- [ ] **Outline Sidebar & Scrollbar:** Clicking the top-left `☰` button in the editor viewport (or `Ctrl+\`) toggles the scrollable Outline sidebar; dragging the vertical scrollbar scrolls smoothly only while the left mouse button is held and stops immediately on release; introducing a broken equation or Mermaid block surfaces red overview markers on the scrollbar track and a clickable error counter in the status bar (`F8` / `Shift+F8` or clicking a marker jumps directly to the error).
 - [ ] **Find Bar:** `Ctrl+F` opens find bar, typing highlights all matches, `Enter` cycles matches, `Esc` closes and returns focus to the editor.
 - [ ] **Themes & Zoom:** `Ctrl+Shift+D` switches cleanly between Light and Dark themes (including code highlighting, math ink, and Mermaid diagrams); `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` scales fonts and math cleanly.
 - [ ] **File I/O & Dirty State:** Editing shows the accent dot before the tab title and enables the `Save` button; `Ctrl+Z` back to original clears the unsaved dot and disables `Save`; `Ctrl+S` saves cleanly via native dialog.

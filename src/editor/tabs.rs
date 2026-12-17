@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use gpui::RenderImage;
 
+use crate::lint::{LintDiagnostic, LintSeverity};
 use crate::markdown::{ParsedDocument, parse_markdown};
 
 use super::buffer::normalize_line_endings;
@@ -126,6 +127,10 @@ pub struct DocumentTab {
     pub block_height_cache: BlockHeightCache,
     pub disk_fingerprint: Option<DiskFingerprint>,
     pub external_change: Option<ExternalChange>,
+    /// Background-computed document diagnostics (LaTeX, Mermaid, front-matter, links/images).
+    pub diagnostics: Vec<LintDiagnostic>,
+    /// Buffer version for which `diagnostics` was most recently computed.
+    pub diagnostics_version: Option<u64>,
 }
 
 impl DocumentTab {
@@ -148,6 +153,51 @@ impl DocumentTab {
             block_height_cache: BlockHeightCache::default(),
             disk_fingerprint,
             external_change: None,
+            diagnostics: Vec::new(),
+            diagnostics_version: None,
+        }
+    }
+
+    /// Returns `(error_count, warning_count)` from the tab's cached diagnostics.
+    pub fn diagnostic_counts(&self) -> (usize, usize) {
+        let mut errors = 0;
+        let mut warnings = 0;
+        for d in &self.diagnostics {
+            match d.severity {
+                LintSeverity::Error => errors += 1,
+                LintSeverity::Warning => warnings += 1,
+            }
+        }
+        (errors, warnings)
+    }
+
+    /// Returns the next (or previous) diagnostic relative to `(line_1based, col_1based)`,
+    /// wrapping around document boundaries.
+    pub fn next_diagnostic_from(
+        &self,
+        line_1based: usize,
+        col_1based: usize,
+        forward: bool,
+    ) -> Option<&LintDiagnostic> {
+        if self.diagnostics.is_empty() {
+            return None;
+        }
+        let mut sorted: Vec<&LintDiagnostic> = self.diagnostics.iter().collect();
+        sorted.sort_by_key(|d| (d.line, d.col));
+        let cur = (line_1based, col_1based);
+        if forward {
+            sorted
+                .iter()
+                .copied()
+                .find(|d| (d.line, d.col) > cur)
+                .or_else(|| sorted.first().copied())
+        } else {
+            sorted
+                .iter()
+                .rev()
+                .copied()
+                .find(|d| (d.line, d.col) < cur)
+                .or_else(|| sorted.last().copied())
         }
     }
 

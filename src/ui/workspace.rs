@@ -7,7 +7,7 @@ use gpui::{
     App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, Decorations, EntityInputHandler,
     ExternalPaths, FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla, KeyBinding,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size, UTF16Selection, Window,
+    Point, ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size, Task, UTF16Selection, Window,
     WindowControlArea, actions, canvas, div, point, prelude::*, px, rgb, transparent_black, white,
 };
 
@@ -19,6 +19,7 @@ use crate::export::{
     DocxExportOptions, DocxMathMode, PdfExportOptions, export_markdown_to_docx_file,
     export_markdown_to_pdf_file,
 };
+use crate::lint::{LintSeverity, lint_markdown_str};
 use crate::markdown::{
     InlineKind, ResolvedLink, TableAlignment, TableEdit, TableGrid, TableLocation, TableNavOutcome,
     cell_selection, delete_column_grid, delete_row_grid, delete_table_grid, enter_next_row,
@@ -120,6 +121,8 @@ actions!(
         ToggleFind,
         FindNext,
         FindPrev,
+        NextDiagnostic,
+        PrevDiagnostic,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -253,6 +256,8 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("f"), ToggleFind, None),
         KeyBinding::new("f3", FindNext, None),
         KeyBinding::new("shift-f3", FindPrev, None),
+        KeyBinding::new("f8", NextDiagnostic, None),
+        KeyBinding::new("shift-f8", PrevDiagnostic, None),
         KeyBinding::new(primary!("="), ZoomIn, None),
         KeyBinding::new(primary!("-"), ZoomOut, None),
         KeyBinding::new(primary!("shift-0"), ZoomReset, None),
@@ -372,6 +377,8 @@ pub struct MarkWorkspace {
     pub mermaid_cache: MermaidCache,
     pub ui_mermaid_images: HashMap<MermaidCacheKey, GpuiMathImage>,
     pub status_message: Option<StatusMessage>,
+    /// Active debounced background diagnostic lint task (dropped/cancelled on new edits).
+    diagnostics_task: Option<Task<()>>,
 }
 
 impl MarkWorkspace {
@@ -415,7 +422,7 @@ impl MarkWorkspace {
         })
         .detach();
 
-        Self {
+        let mut ws = Self {
             tabs: TabManager::from_documents(docs),
             focus_handle: cx.focus_handle(),
             theme_mode: ThemeMode::Light,
@@ -441,7 +448,51 @@ impl MarkWorkspace {
             mermaid_cache: MermaidCache::default(),
             ui_mermaid_images: HashMap::new(),
             status_message: None,
+            diagnostics_task: None,
+        };
+        ws.schedule_diagnostics(true, cx);
+        ws
+    }
+
+    /// Runs Mark's full document linter off the UI thread for the active tab (debounced
+    /// during typing, immediate on open/tab-switch/reload) to drive scrollbar error hints
+    /// and status-bar error navigation.
+    fn schedule_diagnostics(&mut self, immediate: bool, cx: &mut Context<Self>) {
+        let tab = self.tabs.active();
+        let tab_id = tab.id;
+        let version = tab.editor.buffer.version();
+        if tab.diagnostics_version == Some(version) {
+            return;
         }
+        let text = tab.editor.buffer.text();
+        let file_path = tab.editor.file_path.clone().unwrap_or_else(|| {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("untitled.md")
+        });
+
+        let task = cx.spawn(async move |this, cx| {
+            if !immediate {
+                cx.background_executor()
+                    .timer(Duration::from_millis(280))
+                    .await;
+            }
+            let diags = cx
+                .background_executor()
+                .spawn(async move { lint_markdown_str(&text, &file_path) })
+                .await;
+
+            let _ = this.update(cx, |ws, cx| {
+                if let Some((_, tab)) = ws.tabs.find_by_id_mut(tab_id)
+                    && tab.editor.buffer.version() == version
+                {
+                    tab.diagnostics = diags;
+                    tab.diagnostics_version = Some(version);
+                    cx.notify();
+                }
+            });
+        });
+        self.diagnostics_task = Some(task);
     }
 
     fn poll_external_changes(&mut self, cx: &mut Context<Self>) {
@@ -474,6 +525,7 @@ impl MarkWorkspace {
             }
         }
         self.ensure_parsed();
+        self.schedule_diagnostics(true, cx);
         cx.notify();
     }
 
@@ -491,6 +543,7 @@ impl MarkWorkspace {
                     .map(|(_, t)| t.tab_label())
                     .unwrap_or_else(|| "file".to_string());
                 self.ensure_parsed();
+                self.schedule_diagnostics(true, cx);
                 self.status_message =
                     Some(StatusMessage::info(format!("Reloaded {label} from disk")));
                 window.notify_text_input_changed(&self.focus_handle);
@@ -652,6 +705,7 @@ impl MarkWorkspace {
         self.hovered_link = None;
         self.preferred_visual_x = None;
         self.ensure_caret_visible();
+        self.schedule_diagnostics(false, cx);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -681,6 +735,7 @@ impl MarkWorkspace {
         self.hovered_table_action = None;
         self.preferred_visual_x = None;
         self.status_message = None;
+        self.schedule_diagnostics(true, cx);
         window.focus(&self.focus_handle, cx);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -1575,6 +1630,7 @@ impl MarkWorkspace {
                     }
                     if let Some(name) = last_opened {
                         ws.ensure_parsed();
+                        ws.schedule_diagnostics(true, cx);
                         ws.status_message = Some(StatusMessage::info(format!("Opened {name}")));
                     }
                     cx.notify();
@@ -1890,7 +1946,7 @@ impl MarkWorkspace {
         self.show_find_bar = false;
         self.show_pdf_menu = false;
 
-        // 0. Vertical scrollbar thumb drag or track click-to-jump.
+        // 0. Vertical scrollbar diagnostic marker jump, thumb drag, or track click-to-jump.
         if let Some(sb) = self.layout_snapshot.scrollbar
             && sb.track_bounds.contains(&event.position)
         {
@@ -1899,6 +1955,23 @@ impl MarkWorkspace {
             if sb.thumb_bounds.contains(&event.position) {
                 let thumb_top: f32 = sb.thumb_bounds.top().into();
                 self.scrollbar_drag = Some(py - thumb_top);
+            } else if let Some(marker) = self
+                .layout_snapshot
+                .scrollbar_marker_at(event.position)
+                .cloned()
+            {
+                // Clicking directly on a red/amber error marker jumps straight to that diagnostic.
+                self.scrollbar_drag = None;
+                self.is_selecting = false;
+                self.jump_to_diagnostic_location(
+                    marker.line,
+                    marker.col,
+                    marker.severity,
+                    &marker.message,
+                    window,
+                    cx,
+                );
+                return;
             } else {
                 // Jump thumb centered on the clicked point and begin dragging.
                 let desired_top = py - sb.thumb_height * 0.5;
@@ -2325,6 +2398,59 @@ impl MarkWorkspace {
         }
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
+    }
+
+    fn jump_to_diagnostic_location(
+        &mut self,
+        line_1based: usize,
+        col_1based: usize,
+        severity: LintSeverity,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line_0 = line_1based
+            .saturating_sub(1)
+            .min(self.editor().buffer.line_count().saturating_sub(1));
+        let line_start = self.editor().buffer.line_to_byte(line_0);
+        let line_str = self.editor().buffer.line_text(line_0);
+        let col_bytes: usize = line_str
+            .chars()
+            .take(col_1based.saturating_sub(1))
+            .map(char::len_utf8)
+            .sum();
+        let target_byte = (line_start + col_bytes).min(self.editor().buffer.len_bytes());
+        self.status_message = Some(match severity {
+            LintSeverity::Error => StatusMessage::error(format!("Ln {line_1based}: {message}")),
+            LintSeverity::Warning => StatusMessage::warning(format!("Ln {line_1based}: {message}")),
+        });
+        self.jump_to_byte(target_byte, window, cx);
+    }
+
+    fn step_diagnostic(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (ln, col) = self
+            .editor()
+            .buffer
+            .line_col_1based(self.editor().selection.head);
+        let target = self
+            .tabs
+            .active()
+            .next_diagnostic_from(ln, col, forward)
+            .map(|d| (d.line, d.col, d.severity, d.message.clone()));
+        if let Some((line, col, severity, message)) = target {
+            self.jump_to_diagnostic_location(line, col, severity, &message, window, cx);
+        } else {
+            self.status_message = Some(StatusMessage::info("No errors or warnings"));
+            cx.notify();
+        }
+    }
+
+    fn next_diagnostic(&mut self, _: &NextDiagnostic, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_diagnostic(true, window, cx);
+    }
+
+    fn prev_diagnostic(&mut self, _: &PrevDiagnostic, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_diagnostic(false, window, cx);
     }
 }
 
@@ -3379,6 +3505,40 @@ impl Render for MarkWorkspace {
             StatusTone::Info => div().text_color(theme.muted).child(status_display.text),
         };
 
+        let (diag_errors, diag_warnings) = self.tabs.active().diagnostic_counts();
+        let diag_pill = (diag_errors > 0 || diag_warnings > 0).then(|| {
+            let label = match (diag_errors, diag_warnings) {
+                (e, 0) => format!("● {e} {}", if e == 1 { "error" } else { "errors" }),
+                (0, w) => format!("▲ {w} {}", if w == 1 { "warning" } else { "warnings" }),
+                (e, w) => format!(
+                    "● {e} {} · ▲ {w} {}",
+                    if e == 1 { "error" } else { "errors" },
+                    if w == 1 { "warning" } else { "warnings" }
+                ),
+            };
+            let color = if diag_errors > 0 {
+                theme.math_error
+            } else {
+                warn_color
+            };
+            div()
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(color.opacity(0.10))
+                .border_1()
+                .border_color(color.opacity(0.28))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color)
+                .cursor_pointer()
+                .hover(move |s| s.bg(color.opacity(0.18)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, w, cx| this.step_diagnostic(true, w, cx)),
+                )
+                .child(label)
+        });
+
         let status_bar = div()
             .h(px(26.0))
             .w_full()
@@ -3392,10 +3552,18 @@ impl Render for MarkWorkspace {
             .justify_between()
             .text_size(px(11.5))
             .text_color(theme.muted)
-            .child(format!(
-                "Ln {ln}, Col {col}   ·   {words} words   ·   {chars} chars   ·   {tab_count} {}",
-                if tab_count == 1 { "tab" } else { "tabs" }
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(format!(
+                        "Ln {ln}, Col {col}   ·   {words} words   ·   {chars} chars   ·   {tab_count} {}",
+                        if tab_count == 1 { "tab" } else { "tabs" }
+                    ))
+                    .children(diag_pill),
+            )
             .child(
                 div()
                     .flex()
@@ -3640,6 +3808,8 @@ impl Render for MarkWorkspace {
             .on_action(cx.listener(Self::toggle_find))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_prev))
+            .on_action(cx.listener(Self::next_diagnostic))
+            .on_action(cx.listener(Self::prev_diagnostic))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
