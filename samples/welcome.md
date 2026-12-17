@@ -2,7 +2,7 @@
 title: Mark — Clean Markdown & LaTeX Writing
 subtitle: GPU-Accelerated WYSIWYG Editor & Pure-Rust PDF/DOCX Exporter
 author: Socca Systems
-version: v0.3.0
+version: v0.4.0
 footer: Created with Mark
 paper: a4
 margin: 2.2cm
