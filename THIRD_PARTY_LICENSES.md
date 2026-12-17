@@ -48,8 +48,8 @@ repositories, and `gpui` bundles platform rendering bindings.
 
 `gpui`, `gpui_platform`, `ropey`, `pulldown-cmark`, `mitex`,
 `merman`, `resvg`, `serde_json`, `typst`, `typst-layout`, `typst-pdf`,
-`typst-render`, `typst-assets`, `syntect`, `image`, `zip`, `smallvec`,
-`unicode-segmentation`, `open`, `rfd` — and for tests: `tempfile`.
+`typst-render`, `typst-assets`, `syntect`, `image`, `zip`, `roxmltree`,
+`smallvec`, `unicode-segmentation`, `open`, `rfd` — and for tests: `tempfile`.
 
 To print a version-pinned inventory of every transitive crate with its SPDX
 license — useful to ship alongside release binaries:

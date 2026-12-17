@@ -136,6 +136,7 @@ cargo test
 | `localizes_common_latex_errors_accurately` | Verifies `localize_latex_error` & `MathEngine::validate_latex` localize unclosed/extra braces, unmatched `\left`/`\right`, and unknown MiTeX/Typst macros (`\frca`), and verifies `\partial`, `\!`, and `\pmod{...}` compile cleanly in Typst 0.15. |
 | `linter_classifies_math_and_mermaid_as_errors_and_links_as_warnings` | Verifies `lint_markdown_files` classifies inline/display math and Mermaid failures as `Error`s and broken local links, same-file/cross-file `#section` anchors, and missing local images as `Warning`s, plus human caret output and JSON output. |
 | `strict_mode_distinguishes_warnings_from_errors_and_welcome_sample_has_zero_errors` | Verifies `has_failures(strict)` behavior and confirms `samples/welcome.md` passes with zero math/Mermaid errors. |
+| `lint_validates_frontmatter_docx_template_path` | Verifies `mark --check` passes for a valid relative `docx_template:` path and reports a line-accurate `Error[front-matter]` diagnostic when the template is missing or unreadable. |
 
 ### 2.11 YAML Front-Matter & Print Layout Suite (`tests/frontmatter.rs`)
 
@@ -155,10 +156,23 @@ cargo test
 | `exports_welcome_showcase_in_math_image_mode` | Exports `samples/welcome.md` with `DocxMathMode::Image`, verifying zero OMML nodes and high-DPI PNG math + Mermaid media embedding. |
 | `exports_local_raster_svg_mermaid_broken_math_and_frontmatter` | Exercises local `.png` + local `.svg` (PNG fallback + `asvg:svgBlip`), Mermaid state diagram, cover page (`title_page: true`), section numbering, Word TOC field + `updateFields`, US Letter page layout, `#anchor` bookmarks, and graceful broken-LaTeX degradation. |
 | `omml_converter_covers_common_latex_constructs_and_rejects_unknown_macros` | Verifies LaTeX → OMML conversion across fractions, roots, scripts, integrals, sums, binomials, matrices, `cases`, limits, accents, `\mathbb`, and clean `Err` fallback on unknown macros. |
-| `custom_docx_template_style_map_is_honored` | Verifies passing a custom `DocxTemplate` / `DocxStyleMap` rebinds headings, body, quotes, code blocks, inline code, and tables to custom Word style IDs (corporate template readiness). |
+| `custom_docx_template_style_map_is_honored` | Verifies passing a custom `DocxTemplate` / `DocxStyleMap` rebinds headings, body, quotes, code blocks, inline code, and tables to custom Word style IDs. |
 | `exports_samples_diagrams_showcase_to_docx` | Exports `samples/diagrams.md` and verifies all 9+ Mermaid diagrams embed cleanly as PNG + vector SVG pairs. |
+| `starter_docx_template_roundtrips_cleanly` | Generates Mark's starter `.docx` reference template, reloads it via `DocxTemplate::from_file`, exports `samples/welcome.md` through it, and verifies every XML and `.rels` part parses cleanly. |
+| `external_dotx_template_honors_localized_styles_media_and_precedence_1a_2a` | Exercises a `.dotx` template with localized/short style IDs (`a`, `1`, `2`, `aa`, `a5`), automatic heading numbering (`<w:numPr>`), default + first-page headers with embedded logo PNG, `fontTable.xml`, existing list numbering, and `settings.xml`: verifies canonical `<w:name>` matching, fallback style injection based on `a`, non-colliding `mark_image*` and `numbering.xml` IDs, template precedence over front-matter geometry/headers/footers, `docProps/core.xml` population, and XML well-formedness. |
+| `frontmatter_docx_template_resolves_relative_and_errors_when_missing` | Verifies relative `docx_template:` resolution from YAML front-matter and confirms missing or corrupt templates fail loudly with `DocxExportError::Template`. |
 
-### 2.13 Unit Tests & On-Demand Performance Benchmark
+### 2.13 Headless CLI & Help Suite (`tests/cli_help.rs`)
+
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `top_level_help_long_and_short_succeed` | Executes the compiled `mark` binary with `--help` and `-h`, asserting exit code `0`, empty stderr, and presence of `USAGE:`, mode flags, and `EXAMPLES:`. |
+| `top_level_version_long_and_short_succeed` | Executes `mark --version` and `mark -V`, asserting exit code `0` and exact `mark <version>` output. |
+| `mode_specific_help_succeeds` | Verifies `--help` and `-h` for `--check`, `--lint`, `--export-pdf`, `--export-docx`, and `--export-docx-template` exit `0` with mode-specific options. |
+| `unknown_options_exit_with_code_2` | Verifies unknown flags at top level and inside `--check`, `--export-pdf`, and `--export-docx` exit with status `2` and print an `Unknown option:` message with a `--help` hint. |
+| `cli_export_docx_template_and_missing_template_error` | Exercises `mark --export-docx-template`, `mark --export-docx --template`, and verifies `--reference-doc=<missing>` exits non-zero with a clear `DOCX template error`. |
+
+### 2.14 Unit Tests & On-Demand Performance Benchmark
 
 - **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`):**
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.
