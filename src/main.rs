@@ -1,13 +1,26 @@
 use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use gpui::WindowDecorations;
 #[cfg(target_os = "macos")]
 use gpui::point;
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    not(target_env = "ohos")
+))]
+use gpui::{GraphicalEnvironment, WindowingModes};
 use gpui::{
     App, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,
     prelude::*, px, size,
 };
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    not(target_env = "ohos")
+)))]
 use gpui_platform::application;
 use mark::export::{
     DocxExportOptions, DocxMathMode, PdfExportOptions, export_docx_starter_template_file,
@@ -540,7 +553,32 @@ fn main() {
             .collect()
     };
 
-    application().run(move |cx: &mut App| {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "freebsd"),
+        not(target_env = "ohos")
+    ))]
+    let app = {
+        let env = GraphicalEnvironment::detect();
+        let has_wayland = env.wayland_display.as_ref().is_some_and(|v| !v.is_empty());
+        let has_x11 = env.x11_display.as_ref().is_some_and(|v| !v.is_empty());
+        if !has_wayland && !has_x11 {
+            eprintln!(
+                "mark: no graphical display server found (neither WAYLAND_DISPLAY nor DISPLAY is set)."
+            );
+            std::process::exit(1);
+        }
+        gpui_platform::linux(WindowingModes::WAYLAND | WindowingModes::X11)
+    };
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "freebsd"),
+        not(target_env = "ohos")
+    )))]
+    let app = application();
+
+    let open_failed = Arc::new(AtomicBool::new(false));
+    let open_failed_cb = Arc::clone(&open_failed);
+
+    app.run(move |cx: &mut App| {
         load_bundled_fonts(cx);
         bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -598,9 +636,15 @@ fn main() {
             }
             Err(err) => {
                 eprintln!("mark: failed to open window: {err:#}");
+                open_failed_cb.store(true, Ordering::Relaxed);
+                cx.update(|cx| cx.quit());
             }
         })
         .detach();
         cx.activate(true);
     });
+
+    if open_failed.load(Ordering::Relaxed) {
+        std::process::exit(1);
+    }
 }

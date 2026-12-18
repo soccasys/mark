@@ -26,8 +26,23 @@ Designed to feel clean and typographically polished like MarkText—without Elec
 
 ### Prerequisites
 
-- Rust toolchain (`rustc >= 1.95`, `cargo`)
-- **Linux:** Wayland + Vulkan + FreeType libraries (GPUI loads `libfontconfig.so.1` via `RUST_FONTCONFIG_DLOPEN=1` in `.cargo/config.toml`)
+- Rust toolchain (`rustc >= 1.95`, `cargo`) when building from source
+- **Linux (Wayland & X11):**
+  - **Runtime packages (Ubuntu / Debian):**
+    ```bash
+    sudo apt install \
+      libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 \
+      libfontconfig1 libvulkan1 mesa-vulkan-drivers libegl1 \
+      xdg-desktop-portal xdg-desktop-portal-gtk
+    ```
+    - `libxcb1`, `libxkbcommon0`, `libxkbcommon-x11-0` are linked directly for X11 and keyboard handling; `libwayland-client0` (Wayland) and `libfontconfig1` (font discovery, via `RUST_FONTCONFIG_DLOPEN=1` in `.cargo/config.toml`) are loaded dynamically at runtime.
+    - `libvulkan1` + a Vulkan driver (`mesa-vulkan-drivers` for Intel/AMD/software `llvmpipe`, or the proprietary NVIDIA Vulkan driver) are used by GPUI's `wgpu` renderer, with `libegl1` (OpenGL ES) as fallback.
+    - `xdg-desktop-portal` + a desktop backend (`xdg-desktop-portal-gtk`, `-gnome`, or `-kde`) are required for native Open/Save file dialogs.
+    - Headless CLI modes (`--check`, `--export-pdf`, `--export-docx`, `--export-docx-template`) do not require a running Wayland/X11 display server or GPU.
+  - **Build-time packages (Ubuntu / Debian, when compiling from source):**
+    ```bash
+    sudo apt install pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+    ```
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`, for Metal)
 - **Windows:** Visual Studio C++ Build Tools / Windows 10+ SDK (`x86_64-pc-windows-msvc`, for Direct3D 11)
 

@@ -12,7 +12,7 @@ categories = ["text-editors", "gui"]
 
 [dependencies]
 gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["wayland", "font-kit"] }
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11", "font-kit"] }
 ropey = "1.6.1"
 pulldown-cmark = "0.13.6"
 mitex = "0.2.4"
