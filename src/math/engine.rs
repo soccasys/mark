@@ -242,7 +242,17 @@ pub fn preprocess_latex_math(latex: &str) -> String {
 
         let next = bytes[i + 1];
         if !next.is_ascii_alphabetic() {
-            // Escaped symbol (`\\`, `\{`, `\,`, `\%`, etc.) — copy verbatim.
+            // Line break `\\` with optional `*` (no-pagebreak) and `[<dim>]` row spacing.
+            if next == b'\\' {
+                out.push_str("\\\\");
+                i += 2;
+                if bytes.get(i) == Some(&b'*') {
+                    i += 1;
+                }
+                i = skip_optional_tex_dim_arg(latex, i);
+                continue;
+            }
+            // Escaped symbol (`\{`, `\,`, `\%`, etc.) — copy verbatim.
             let ch = latex[i + 1..].chars().next().unwrap();
             out.push('\\');
             out.push(ch);
@@ -272,6 +282,38 @@ pub fn preprocess_latex_math(latex: &str) -> String {
             continue;
         }
 
+        // AMS `\intertext{...}` / `\shortintertext{...}` inside aligned/gather environments.
+        if matches!(cmd, "intertext" | "shortintertext") {
+            i = cmd_end;
+            if let Some(group_end) = scan_braced_group(latex, i) {
+                let trimmed_prev = out.trim_end();
+                if !trimmed_prev.is_empty()
+                    && !trimmed_prev.ends_with("\\\\")
+                    && !ends_with_begin_env(trimmed_prev)
+                {
+                    out.push_str(" \\\\ ");
+                }
+                out.push_str("\\text");
+                out.push_str(&latex[i..group_end]);
+                i = group_end;
+                let rest = latex[i..].trim_start();
+                if !rest.is_empty() && !rest.starts_with("\\\\") && !rest.starts_with("\\end{") {
+                    out.push_str(" \\\\");
+                }
+            }
+            continue;
+        }
+
+        // Layout/page-break hints with no visual glyphs.
+        if matches!(cmd, "displaybreak" | "allowdisplaybreaks") {
+            i = skip_optional_bracket_arg(latex, cmd_end);
+            continue;
+        }
+        if cmd == "noalign" {
+            i = scan_braced_group(latex, cmd_end).unwrap_or(cmd_end);
+            continue;
+        }
+
         // Special-case `\atan2` (digit immediately following `\atan`).
         if cmd == "atan"
             && bytes.get(cmd_end) == Some(&b'2')
@@ -287,7 +329,7 @@ pub fn preprocess_latex_math(latex: &str) -> String {
         // Normalize extra AMS/mathtools environments (`\begin{...}` and `\end{...}`).
         if (cmd == "begin" || cmd == "end")
             && let Some((env_name, after_group)) = parse_env_braced_name(latex, cmd_end)
-            && let Some((mapped_env, strip_opt_bracket)) = map_extra_env(env_name)
+            && let Some((mapped_env, opt_arg)) = map_extra_env(env_name)
         {
             out.push('\\');
             out.push_str(cmd);
@@ -295,8 +337,12 @@ pub fn preprocess_latex_math(latex: &str) -> String {
             out.push_str(mapped_env);
             out.push('}');
             i = after_group;
-            if cmd == "begin" && strip_opt_bracket {
-                i = skip_optional_bracket_arg(latex, i);
+            if cmd == "begin" {
+                i = match opt_arg {
+                    EnvOptArg::None => i,
+                    EnvOptArg::AnyBracket => skip_optional_bracket_arg(latex, i),
+                    EnvOptArg::VerticalAlign => skip_optional_valign_arg(latex, i),
+                };
             }
             continue;
         }
@@ -366,6 +412,27 @@ fn parse_env_braced_name(s: &str, start: usize) -> Option<(&str, usize)> {
     Some((s[name_start..name_end].trim(), name_end + 1))
 }
 
+#[derive(Clone, Copy)]
+enum EnvOptArg {
+    None,
+    /// Strip any optional `[...]` argument (e.g. `[r]` on starred `mathtools` matrices).
+    AnyBracket,
+    /// Strip only single-letter vertical alignment `[t]` / `[b]` / `[c]` on the same line
+    /// (e.g. `\begin{aligned}[t]`, `\begin{gathered}[b]`) so math brackets like `[x] &= 1`
+    /// on the following line are never swallowed.
+    VerticalAlign,
+}
+
+fn ends_with_begin_env(trimmed: &str) -> bool {
+    let Some(close) = trimmed.strip_suffix('}') else {
+        return false;
+    };
+    let Some(open) = close.rfind('{') else {
+        return false;
+    };
+    close[..open].trim_end().ends_with("\\begin")
+}
+
 fn skip_optional_bracket_arg(s: &str, start: usize) -> usize {
     let bytes = s.as_bytes();
     let mut i = start;
@@ -382,21 +449,110 @@ fn skip_optional_bracket_arg(s: &str, start: usize) -> usize {
     }
 }
 
-fn map_extra_env(env: &str) -> Option<(&'static str, bool)> {
+fn skip_optional_valign_arg(s: &str, start: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'[') {
+        return start;
+    }
+    let Some(rel_close) = s[i + 1..].find(']') else {
+        return start;
+    };
+    let inner = &s[i + 1..i + 1 + rel_close];
+    if !inner.contains('\n') && matches!(inner.trim(), "t" | "b" | "c") {
+        i + 1 + rel_close + 1
+    } else {
+        start
+    }
+}
+
+fn skip_optional_tex_dim_arg(s: &str, start: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'[') {
+        return start;
+    }
+    let Some(rel_close) = s[i + 1..].find(']') else {
+        return start;
+    };
+    let inner = &s[i + 1..i + 1 + rel_close];
+    if !inner.contains('\n') && is_tex_dimension(inner) {
+        i + 1 + rel_close + 1
+    } else {
+        start
+    }
+}
+
+fn is_tex_dimension(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if s.contains('\\') {
+        let rest = s.trim_start_matches(|c: char| {
+            c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | ' ')
+        });
+        return matches!(
+            rest,
+            "\\jot"
+                | "\\baselineskip"
+                | "\\normalbaselineskip"
+                | "\\smallskipamount"
+                | "\\medskipamount"
+                | "\\bigskipamount"
+        );
+    }
+    let s = s.strip_prefix(['+', '-']).unwrap_or(s).trim_start();
+    let num_end = s
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(s.len());
+    let num_part = &s[..num_end];
+    if num_part.is_empty() || num_part == "." {
+        return false;
+    }
+    let unit = s[num_end..].trim();
+    matches!(
+        unit,
+        "pt" | "em" | "ex" | "mm" | "cm" | "in" | "pc" | "bp" | "dd" | "cc" | "sp" | "mu" | "px"
+    )
+}
+
+fn map_extra_env(env: &str) -> Option<(&'static str, EnvOptArg)> {
     match env {
-        "dcases" | "dcases*" | "cases*" => Some(("cases", false)),
-        "drcases" | "drcases*" | "rcases*" => Some(("rcases", false)),
-        "pmatrix*" => Some(("pmatrix", true)),
-        "bmatrix*" => Some(("bmatrix", true)),
-        "Bmatrix*" => Some(("Bmatrix", true)),
-        "vmatrix*" => Some(("vmatrix", true)),
-        "Vmatrix*" => Some(("Vmatrix", true)),
-        "matrix*" => Some(("matrix", true)),
-        "smallmatrix*" => Some(("smallmatrix", true)),
-        "alignat" | "alignat*" => Some(("alignedat", false)),
-        "flalign" | "flalign*" | "eqnarray" | "eqnarray*" => Some(("aligned", false)),
-        "multline" | "multline*" | "equation" | "equation*" | "subequations" => {
-            Some(("gathered", false))
+        "dcases" | "dcases*" | "cases*" => Some(("cases", EnvOptArg::None)),
+        "drcases" | "drcases*" | "rcases*" => Some(("rcases", EnvOptArg::None)),
+        "pmatrix*" | "psmallmatrix" | "psmallmatrix*" => {
+            Some(("pmatrix", EnvOptArg::AnyBracket))
+        }
+        "bmatrix*" | "bsmallmatrix" | "bsmallmatrix*" => {
+            Some(("bmatrix", EnvOptArg::AnyBracket))
+        }
+        "Bmatrix*" | "Bsmallmatrix" | "Bsmallmatrix*" => {
+            Some(("Bmatrix", EnvOptArg::AnyBracket))
+        }
+        "vmatrix*" | "vsmallmatrix" | "vsmallmatrix*" => {
+            Some(("vmatrix", EnvOptArg::AnyBracket))
+        }
+        "Vmatrix*" | "Vsmallmatrix" | "Vsmallmatrix*" => {
+            Some(("Vmatrix", EnvOptArg::AnyBracket))
+        }
+        "matrix*" => Some(("matrix", EnvOptArg::AnyBracket)),
+        "smallmatrix*" => Some(("smallmatrix", EnvOptArg::AnyBracket)),
+        "alignat" | "alignat*" | "alignedat" | "alignedat*" | "xxalignat" => {
+            Some(("alignedat", EnvOptArg::VerticalAlign))
+        }
+        "aligned" | "aligned*" | "flalign" | "flalign*" | "eqnarray" | "eqnarray*" | "split*" => {
+            Some(("aligned", EnvOptArg::VerticalAlign))
+        }
+        "gather*" | "gathered" | "gathered*" | "multline" | "multline*" | "multlined"
+        | "equation" | "equation*" | "subequations" | "displaymath" | "math" => {
+            Some(("gathered", EnvOptArg::VerticalAlign))
         }
         _ => None,
     }
@@ -479,6 +635,8 @@ fn map_extra_latex_command(cmd: &str) -> Option<&'static str> {
         "underrightarrow" => Some("\\underset{\\rightarrow}"),
         "underleftarrow" => Some("\\underset{\\leftarrow}"),
         "underleftrightarrow" => Some("\\underset{\\leftrightarrow}"),
+        "hfill" | "hfil" => Some("\\quad"),
+        "cr" => Some("\\\\"),
         _ => None,
     }
 }

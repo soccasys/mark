@@ -232,6 +232,20 @@ fn extended_engineering_and_ams_latex_macros_compile_cleanly() {
         r"\begin{pmatrix*}[r] -1 & 2 \\ 3 & -4 \end{pmatrix*}",
         r"\begin{Vmatrix} a & b \\ c & d \end{Vmatrix}",
         r"\begin{alignat*}{2} a &= b &\quad c &= d \end{alignat*}",
+        r"\begin{gather*} a = b \\ c = d \end{gather*}",
+        r"\begin{gather*} \begin{aligned} a &= b \\ c &= d \end{aligned} \end{gather*}",
+        r"\begin{aligned*} a &= b \\ c &= d \end{aligned*}",
+        r"\begin{gathered*} a = b \\ c = d \end{gathered*}",
+        r"\begin{split*} a &= b \\ c &= d \end{split*}",
+        r"\begin{alignedat*}[t]{2} a &= b &\quad c &= d \end{alignedat*}",
+        r"\begin{xxalignat}{2} a &= b &\quad c &= d \end{xxalignat}",
+        r"\begin{multlined} a + b \\ + c + d \end{multlined}",
+        r"\begin{psmallmatrix} 1 & 2 \\ 3 & 4 \end{psmallmatrix} + \begin{bsmallmatrix*}[r] -1 & 2 \\ 3 & -4 \end{bsmallmatrix*}",
+        r"\begin{Bsmallmatrix} a & b \end{Bsmallmatrix} + \begin{vsmallmatrix} c & d \end{vsmallmatrix} + \begin{Vsmallmatrix} e & f \end{Vsmallmatrix}",
+        r"\begin{displaymath} x = 1 \end{displaymath}",
+        r"\begin{aligned}[t] a &= b \\[4pt] c &= d \\*[0.5em] e &= f \end{aligned}",
+        r"\begin{aligned} a &= b \\ \intertext{and similarly} c &= d \\ \shortintertext{hence} e &= f \end{aligned}",
+        r"\begin{aligned} a &= b \hfill \\ \displaybreak[2] \noalign{\vskip 2pt} c &= d \cr e &= f \end{aligned}",
         r"\underrightarrow{AB} + \overleftrightarrow{CD} + \bcancel{x} + \xcancel{y}",
         r"\text{atan2}(y, x) + \mathrm{atan2}(y, x) + \clip(x, -1, 1) + \softmax(z)",
     ];
@@ -241,6 +255,13 @@ fn extended_engineering_and_ams_latex_macros_compile_cleanly() {
             .validate_latex(latex, true)
             .unwrap_or_else(|e| panic!("failed to validate `{latex}`: {e}"));
     }
+
+    // Verify optional `[t]` / `[4pt]` stripping does not swallow real math brackets.
+    let stripped = latex_to_typst(r"\begin{aligned}[t] a &= b \\[4pt] c &= d \end{aligned}").unwrap();
+    assert!(!stripped.contains("[t]") && !stripped.contains("4pt"), "got: {stripped}");
+
+    let preserved = latex_to_typst("\\begin{aligned}\n[x] &= 1 \\\\\n[a, b] &= c\n\\end{aligned}").unwrap();
+    assert!(preserved.contains("\\[") && preserved.contains("\\]"), "expected math brackets preserved, got: {preserved}");
 }
 
 #[test]

@@ -446,3 +446,33 @@ Top-level paragraph after list.
         .expect("expected trailing paragraph");
     assert_eq!(last_non_blank.kind, VisualBlockKind::Paragraph);
 }
+
+#[test]
+fn attached_multiline_display_math_survives_blank_lines_and_list_markers() {
+    let md = "\
+Intro line.
+
+$$\\begin{aligned}
+x &= a \\\\
+
+- y &= b
+\\end{aligned}$$
+
+Outro line.
+";
+    let buf = DocumentBuffer::from_str(md);
+    let parsed = parse_markdown(&buf);
+
+    let math_blocks: Vec<&str> = parsed
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.kind {
+            VisualBlockKind::DisplayMath { latex } => Some(latex.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(math_blocks.len(), 1, "blocks: {:?}", parsed.blocks);
+    assert!(math_blocks[0].contains("\\begin{aligned}"));
+    assert!(math_blocks[0].contains("- y &= b"));
+    assert!(math_blocks[0].contains("\\end{aligned}"));
+}

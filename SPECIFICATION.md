@@ -74,7 +74,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 
 - **Responsiveness:** Viewport-virtualized layout, content-addressed code highlighting, and a 4,096-entry true-LRU math cache keep scrolling smooth (60–120 FPS) even on 1,000+ line math-heavy technical documents.
 - **HiDPI Crispness:** Text (via GPUI's GPU glyph atlas), LaTeX math, and Mermaid diagrams (rasterized at `window.scale_factor()`) must remain sharp on 1x, 1.5x, and 2x displays.
-- **Portability:** Pure-Rust core with bundled fonts and GPUI's native backends (Linux Wayland, macOS Metal with native traffic lights, Windows Direct3D 11 with Snap Layouts).
+- **Portability:** Pure-Rust core with bundled fonts and GPUI's native backends (Linux Wayland & X11, macOS Metal with native traffic lights, Windows Direct3D 11 with Snap Layouts).
 - **Testability:** Core editing, undo/redo, Markdown parsing/projection, LaTeX rendering, Mermaid rendering, PDF & DOCX export, and external-change detection run headlessly in `cargo test`.
 
 ---

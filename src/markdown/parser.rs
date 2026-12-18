@@ -530,15 +530,47 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
         let line_text = buffer.slice(line_range_bytes.clone());
         let trimmed = line_text.trim();
 
-        // Fallback scanner for multi-line `$$` blocks in case pulldown-cmark splits them
+        // Fallback scanner for single-line and multi-line `$$` blocks in case pulldown-cmark
+        // splits them (e.g. blank lines or leading `- `/`+ `/`> ` inside an `aligned` block)
         // or the user is actively typing a block without a blank line before it.
-        if trimmed == "$$" {
+        if trimmed.starts_with("$$")
+            && trimmed.ends_with("$$")
+            && trimmed.len() > 4
+            && !trimmed[2..trimmed.len() - 2].contains("$$")
+        {
+            let (_, first_indent_cols) = leading_indent(&line_text);
+            list_stack.retain(|&(min_cont, _)| first_indent_cols >= min_cont);
+            let inner = trimmed[2..trimmed.len() - 2].trim().to_string();
+            blocks.push(VisualBlock {
+                kind: VisualBlockKind::DisplayMath { latex: inner },
+                line_range: line_idx..line_idx + 1,
+                byte_range: line_range_bytes,
+            });
+            line_idx += 1;
+            continue;
+        } else if trimmed.starts_with("$$") && !trimmed[2..].contains("$$") {
             let mut end_line = line_idx + 1;
             let mut found_close = false;
             let mut math_lines = Vec::new();
+            let first_rest = trimmed[2..].trim();
+            if !first_rest.is_empty() {
+                math_lines.push(first_rest.to_string());
+            }
             while end_line < line_count {
                 let candidate = buffer.line_text(end_line);
-                if candidate.trim() == "$$" {
+                let cand_trimmed = candidate.trim();
+                if cand_trimmed == "$$" {
+                    found_close = true;
+                    end_line += 1;
+                    break;
+                }
+                if cand_trimmed.ends_with("$$")
+                    && !cand_trimmed[..cand_trimmed.len() - 2].contains("$$")
+                {
+                    let before_close = cand_trimmed[..cand_trimmed.len() - 2].trim_end();
+                    if !before_close.is_empty() {
+                        math_lines.push(before_close.to_string());
+                    }
                     found_close = true;
                     end_line += 1;
                     break;
@@ -561,17 +593,6 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
                 line_idx = end_line;
                 continue;
             }
-        } else if trimmed.starts_with("$$") && trimmed.ends_with("$$") && trimmed.len() > 4 {
-            let (_, first_indent_cols) = leading_indent(&line_text);
-            list_stack.retain(|&(min_cont, _)| first_indent_cols >= min_cont);
-            let inner = trimmed[2..trimmed.len() - 2].trim().to_string();
-            blocks.push(VisualBlock {
-                kind: VisualBlockKind::DisplayMath { latex: inner },
-                line_range: line_idx..line_idx + 1,
-                byte_range: line_range_bytes,
-            });
-            line_idx += 1;
-            continue;
         }
 
         // 3. GFM Table
@@ -652,7 +673,11 @@ pub fn parse_markdown(buffer: &DocumentBuffer) -> ParsedDocument {
             let r = buffer.line_content_range(li);
             let t = buffer.slice(r);
             let tr = t.trim();
-            tr == "$$" || (tr.starts_with("$$") && tr.ends_with("$$") && tr.len() > 4)
+            tr.starts_with("$$")
+                && (!tr[2..].contains("$$")
+                    || (tr.ends_with("$$")
+                        && tr.len() > 4
+                        && !tr[2..tr.len() - 2].contains("$$")))
         };
 
         let mut end_line = line_idx + 1;
