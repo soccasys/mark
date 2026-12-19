@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, Decorations, EntityInputHandler,
-    ExternalPaths, FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla, KeyBinding,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size, Task, UTF16Selection, Window,
-    WindowControlArea, actions, canvas, div, point, prelude::*, px, rgb, transparent_black, white,
+    App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, Decorations, DragMoveEvent,
+    EntityInputHandler, ExternalPaths, FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla,
+    KeyBinding, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size, Task, UTF16Selection,
+    Window, WindowControlArea, actions, canvas, div, point, prelude::*, px, rgb, transparent_black,
+    white,
 };
 
 use crate::diagram::{MermaidCache, MermaidCacheKey};
@@ -342,6 +343,88 @@ pub fn dialog_starting_dir(active_file: Option<&Path>, fallback_dir: Option<&Pat
     fallback.canonicalize().unwrap_or(fallback)
 }
 
+/// Drag payload carried by GPUI while reordering a document tab in the tab bar.
+#[derive(Clone)]
+struct DraggedTab {
+    tab_id: u64,
+    label: String,
+    is_dirty: bool,
+    has_ext_change: bool,
+    theme: Theme,
+}
+
+/// Floating ghost pill rendered under the cursor while dragging a tab.
+struct TabDragPreview {
+    tab: DraggedTab,
+}
+
+impl Render for TabDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.tab.theme;
+        div()
+            .h(px(28.0))
+            .max_w(px(210.0))
+            .px_2p5()
+            .rounded(px(6.0))
+            .bg(theme.bg)
+            .opacity(0.92)
+            .border_1()
+            .border_color(theme.border)
+            .shadow(vec![
+                BoxShadow::new(
+                    px(0.0),
+                    px(2.0),
+                    Hsla {
+                        h: 0.0,
+                        s: 0.0,
+                        l: 0.0,
+                        a: 0.22,
+                    },
+                )
+                .blur_radius(px(8.0)),
+            ])
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .font_family(SharedString::from(PROSE_FONT))
+            .when(self.tab.is_dirty && !self.tab.has_ext_change, |d| {
+                d.child(
+                    div()
+                        .size(px(6.0))
+                        .flex_shrink_0()
+                        .rounded(px(3.0))
+                        .bg(theme.accent),
+                )
+            })
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.heading)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(self.tab.label.clone()),
+            )
+            .when(self.tab.has_ext_change, |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.math_error)
+                        .child("!"),
+                )
+            })
+    }
+}
+
+/// Live drag-reorder tracking state inside `MarkWorkspace`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TabDragState {
+    dragged_tab_id: u64,
+    target_slot: Option<usize>,
+}
+
 pub struct MarkWorkspace {
     pub tabs: TabManager,
     pub focus_handle: FocusHandle,
@@ -355,6 +438,8 @@ pub struct MarkWorkspace {
     /// When dragging the vertical scrollbar thumb, stores the pointer's Y offset
     /// relative to the thumb's top edge so dragging is smooth without jumping.
     pub scrollbar_drag: Option<f32>,
+    /// Active tab drag-and-drop reorder state (source tab ID + current insertion slot).
+    tab_drag: Option<TabDragState>,
     /// Link currently hovered while Ctrl/Cmd is held, paired with its cached status preview.
     pub hovered_link: Option<(String, StatusMessage)>,
     /// When true, the currently focused GFM table displays raw pipe Markdown source instead
@@ -433,6 +518,7 @@ impl MarkWorkspace {
             is_selecting: false,
             scrollbar_hovered: false,
             scrollbar_drag: None,
+            tab_drag: None,
             hovered_link: None,
             table_source_mode: false,
             hovered_table_action: None,
@@ -729,6 +815,8 @@ impl MarkWorkspace {
         self.ensure_parsed();
         self.is_selecting = false;
         self.scrollbar_drag = None;
+        self.tab_drag = None;
+        cx.stop_active_drag(window);
         self.scrollbar_hovered = false;
         self.hovered_link = None;
         self.table_source_mode = false;
@@ -1913,8 +2001,11 @@ impl MarkWorkspace {
         cx.notify();
     }
 
-    fn escape(&mut self, _: &Escape, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_pdf_menu {
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.stop_active_drag(window) || self.tab_drag.take().is_some() {
+            self.tab_drag = None;
+            cx.notify();
+        } else if self.show_pdf_menu {
             self.show_pdf_menu = false;
             cx.notify();
         } else if self.tabs.pending_close_tab_id.is_some() {
@@ -2335,6 +2426,38 @@ impl MarkWorkspace {
         }
     }
 
+    fn update_tab_drag_target(
+        &mut self,
+        dragged_tab_id: u64,
+        target_slot: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = Some(TabDragState {
+            dragged_tab_id,
+            target_slot,
+        });
+        if self.tab_drag != next {
+            self.tab_drag = next;
+            cx.notify();
+        }
+    }
+
+    fn on_tab_drop(
+        &mut self,
+        dragged: &DraggedTab,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.tab_drag.take();
+        if let Some(state) = pending
+            && state.dragged_tab_id == dragged.tab_id
+            && let Some(slot) = state.target_slot
+        {
+            self.tabs.move_tab_to_slot(dragged.tab_id, slot);
+        }
+        cx.notify();
+    }
+
     fn on_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
@@ -2665,6 +2788,9 @@ impl EntityInputHandler for MarkWorkspace {
 impl Render for MarkWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_parsed();
+        if !cx.has_active_drag() && self.tab_drag.is_some() {
+            self.tab_drag = None;
+        }
         let theme = Theme::for_mode(self.theme_mode);
         let active_tab = self.tabs.active();
         let title = active_tab.editor.display_title();
@@ -2781,160 +2907,280 @@ impl Render for MarkWorkspace {
                 .child(label)
         };
 
+        let dragged_tab_id = self.tab_drag.map(|s| s.dragged_tab_id);
+        let effective_target_slot = self.tab_drag.and_then(|s| {
+            s.target_slot
+                .and_then(|slot| self.tabs.effective_drop_slot(s.dragged_tab_id, slot))
+        });
+        let workspace_weak = cx.entity().downgrade();
+
         // Sleek 34px Tab Strip
         let tab_bar = div()
+            .id("tab-bar")
             .h(px(34.0))
             .w_full()
-            .px_2()
-            .pt_1()
+            .px(px(6.0))
             .bg(theme.chrome_bg)
             .border_b_1()
             .border_color(theme.border)
             .flex()
             .flex_row()
             .items_end()
-            .gap_1()
             .overflow_hidden()
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<DraggedTab>, _window, cx| {
+                    let dragged_id = event.drag(cx).tab_id;
+                    if !event.bounds.contains(&event.event.position) {
+                        this.update_tab_drag_target(dragged_id, None, cx);
+                    } else if event.event.position.x < event.bounds.left() + px(8.0) {
+                        this.update_tab_drag_target(dragged_id, Some(0), cx);
+                    }
+                },
+            ))
+            .on_drop(cx.listener(Self::on_tab_drop))
             .children(
                 tab_items
                     .into_iter()
                     .map(|(idx, tab_id, label, is_dirty, has_ext_change)| {
                         let is_active = idx == active_tab_idx;
+                        let is_being_dragged = dragged_tab_id == Some(tab_id);
+                        let show_left_indicator = effective_target_slot == Some(idx);
+                        let show_right_indicator =
+                            idx + 1 == tab_count && effective_target_slot == Some(tab_count);
+                        let drag_payload = DraggedTab {
+                            tab_id,
+                            label: label.clone(),
+                            is_dirty,
+                            has_ext_change,
+                            theme,
+                        };
+                        let ws_for_drag = workspace_weak.clone();
+
                         div()
-                            .id(("doc-tab", tab_id))
-                            .h(px(29.0))
-                            .max_w(px(210.0))
-                            .pl_2p5()
-                            .pr_1p5()
-                            .rounded_t(px(6.0))
+                            .relative()
+                            .h_full()
+                            .pt_1()
+                            .px(px(2.0))
+                            .max_w(px(214.0))
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .cursor_pointer()
-                            .border_t_2()
-                            .border_l_1()
-                            .border_r_1()
-                            .when(is_active, |d| {
-                                d.bg(theme.bg)
-                                    .border_color(theme.border)
-                                    .border_t_2()
-                                    .border_color(theme.border)
-                            })
-                            .when(!is_active, |d| {
-                                d.bg(theme.surface.opacity(0.6))
-                                    .border_color(transparent_black())
-                                    .hover(move |s| s.bg(theme.surface_hover))
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.select_tab_index(idx, window, cx);
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Middle,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.request_close_tab_by_id(tab_id, window, cx);
-                                }),
-                            )
-                            .when(is_dirty && !has_ext_change, |d| {
-                                // Unsaved-changes indicator dot
+                            .items_end()
+                            .on_drag_move(cx.listener(
+                                move |this, event: &DragMoveEvent<DraggedTab>, _window, cx| {
+                                    if event.bounds.contains(&event.event.position) {
+                                        let mid_x =
+                                            event.bounds.left() + event.bounds.size.width * 0.5;
+                                        let slot = if event.event.position.x < mid_x {
+                                            idx
+                                        } else {
+                                            idx + 1
+                                        };
+                                        this.update_tab_drag_target(
+                                            event.drag(cx).tab_id,
+                                            Some(slot),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
+                            .when(show_left_indicator, |d| {
                                 d.child(
                                     div()
-                                        .size(px(6.0))
-                                        .flex_shrink_0()
-                                        .rounded(px(3.0))
+                                        .absolute()
+                                        .left(px(-1.0))
+                                        .top(px(7.0))
+                                        .bottom(px(3.0))
+                                        .w(px(2.0))
+                                        .rounded(px(1.0))
+                                        .bg(theme.accent),
+                                )
+                            })
+                            .when(show_right_indicator, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .right(px(-1.0))
+                                        .top(px(7.0))
+                                        .bottom(px(3.0))
+                                        .w(px(2.0))
+                                        .rounded(px(1.0))
                                         .bg(theme.accent),
                                 )
                             })
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .font_weight(if is_active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if is_active {
-                                        theme.heading
-                                    } else {
-                                        theme.muted
-                                    })
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(label),
-                            )
-                            .when(has_ext_change, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(theme.math_error)
-                                        .child("!"),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(("tab-close", tab_id))
-                                    .size(px(18.0))
-                                    .rounded(px(4.0))
+                                    .id(("doc-tab", tab_id))
+                                    .h(px(29.0))
+                                    .max_w(px(210.0))
+                                    .pl_2p5()
+                                    .pr_1p5()
+                                    .rounded_t(px(6.0))
                                     .flex()
+                                    .flex_row()
                                     .items_center()
-                                    .justify_center()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.muted)
-                                    .hover(move |s| {
-                                        s.bg(theme.surface_hover).text_color(theme.heading)
+                                    .gap_1p5()
+                                    .cursor_pointer()
+                                    .border_t_2()
+                                    .border_l_1()
+                                    .border_r_1()
+                                    .when(is_active, |d| {
+                                        d.bg(theme.bg)
+                                            .border_color(theme.border)
+                                            .border_t_2()
+                                            .border_color(theme.border)
                                     })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
+                                    .when(!is_active, |d| {
+                                        d.bg(theme.surface.opacity(0.6))
+                                            .border_color(transparent_black())
+                                            .hover(move |s| s.bg(theme.surface_hover))
                                     })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.request_close_tab_by_id(tab_id, window, cx);
-                                    }))
-                                    .child("×"),
+                                    .when(is_being_dragged, |d| d.opacity(0.4))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.select_tab_index(idx, window, cx);
+                                        }),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Middle,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.request_close_tab_by_id(tab_id, window, cx);
+                                        }),
+                                    )
+                                    .when(tab_count > 1, |d| {
+                                        d.on_drag(drag_payload, move |drag, _offset, _window, cx| {
+                                            let _ = ws_for_drag.update(cx, |this, cx| {
+                                                this.tab_drag = Some(TabDragState {
+                                                    dragged_tab_id: drag.tab_id,
+                                                    target_slot: None,
+                                                });
+                                                cx.notify();
+                                            });
+                                            cx.new(|_| TabDragPreview { tab: drag.clone() })
+                                        })
+                                    })
+                                    .when(is_dirty && !has_ext_change, |d| {
+                                        // Unsaved-changes indicator dot
+                                        d.child(
+                                            div()
+                                                .size(px(6.0))
+                                                .flex_shrink_0()
+                                                .rounded(px(3.0))
+                                                .bg(theme.accent),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(if is_active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if is_active {
+                                                theme.heading
+                                            } else {
+                                                theme.muted
+                                            })
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(label),
+                                    )
+                                    .when(has_ext_change, |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(theme.math_error)
+                                                .child("!"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(("tab-close", tab_id))
+                                            .size(px(18.0))
+                                            .rounded(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(11.0))
+                                            .text_color(theme.muted)
+                                            .hover(move |s| {
+                                                s.bg(theme.surface_hover).text_color(theme.heading)
+                                            })
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.request_close_tab_by_id(tab_id, window, cx);
+                                            }))
+                                            .child("×"),
+                                    ),
                             )
                     }),
             )
             .child(
-                // Compact `+` New Tab button
+                // Trailing drop zone hosting `+` and `Open` buttons (dropping here moves tab to end)
                 div()
-                    .id("new-tab-btn")
-                    .size(px(26.0))
-                    .mb_0p5()
-                    .rounded(px(5.0))
+                    .flex_1()
+                    .h_full()
+                    .pt_1()
+                    .pl(px(2.0))
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(15.0))
-                    .text_color(theme.muted)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.new_file(&NewFile, window, cx);
-                    }))
-                    .child("+"),
-            )
-            .child(
-                // Sibling `Open` button directly alongside `+` in the Tab Bar
-                div()
-                    .id("open-tab-btn")
-                    .h(px(26.0))
-                    .mb_0p5()
-                    .px_2()
-                    .rounded(px(5.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .text_color(theme.muted)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_file(&OpenFile, window, cx);
-                    }))
-                    .child("Open"),
+                    .flex_row()
+                    .items_end()
+                    .gap_1()
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<DraggedTab>, _window, cx| {
+                            if event.bounds.contains(&event.event.position) {
+                                this.update_tab_drag_target(
+                                    event.drag(cx).tab_id,
+                                    Some(tab_count),
+                                    cx,
+                                );
+                            }
+                        },
+                    ))
+                    .child(
+                        // Compact `+` New Tab button
+                        div()
+                            .id("new-tab-btn")
+                            .size(px(26.0))
+                            .flex_shrink_0()
+                            .mb_0p5()
+                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(15.0))
+                            .text_color(theme.muted)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_file(&NewFile, window, cx);
+                            }))
+                            .child("+"),
+                    )
+                    .child(
+                        // Sibling `Open` button directly alongside `+` in the Tab Bar
+                        div()
+                            .id("open-tab-btn")
+                            .h(px(26.0))
+                            .flex_shrink_0()
+                            .mb_0p5()
+                            .px_2()
+                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.0))
+                            .text_color(theme.muted)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(theme.surface_hover).text_color(theme.heading))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_file(&OpenFile, window, cx);
+                            }))
+                            .child("Open"),
+                    ),
             );
 
         // Unobtrusive inline banner when the active file changed or was deleted on disk
@@ -3720,6 +3966,11 @@ impl Render for MarkWorkspace {
                 style.border_2().border_color(theme.accent)
             })
             .on_drop(cx.listener(Self::on_external_paths_drop))
+            .on_drop(cx.listener(|this, _: &DraggedTab, _window, cx| {
+                if this.tab_drag.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_mouse_move(cx.listener(Self::on_workspace_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))

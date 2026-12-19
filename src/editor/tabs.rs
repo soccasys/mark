@@ -498,6 +498,54 @@ impl TabManager {
         }
     }
 
+    /// Reorders the tab at `from_index` to final position `to_index` (`0..self.tabs.len()`),
+    /// keeping `active_index` pointing to the same active tab.
+    /// Returns `true` if the tab order changed.
+    pub fn move_tab(&mut self, from_index: usize, to_index: usize) -> bool {
+        if from_index >= self.tabs.len() || to_index >= self.tabs.len() || from_index == to_index {
+            return false;
+        }
+        let tab = self.tabs.remove(from_index);
+        self.tabs.insert(to_index, tab);
+        if self.active_index == from_index {
+            self.active_index = to_index;
+        } else if from_index < self.active_index && self.active_index <= to_index {
+            self.active_index -= 1;
+        } else if to_index <= self.active_index && self.active_index < from_index {
+            self.active_index += 1;
+        }
+        true
+    }
+
+    /// Returns the normalized insertion slot (`0..=self.tabs.len()`) if dropping
+    /// `tab_id` before `insert_slot` would actually change tab order, or `None`
+    /// if the drop is a no-op (single tab, unknown tab, or adjacent edge of itself).
+    pub fn effective_drop_slot(&self, tab_id: u64, insert_slot: usize) -> Option<usize> {
+        if self.tabs.len() <= 1 {
+            return None;
+        }
+        let (from_index, _) = self.find_by_id(tab_id)?;
+        let slot = insert_slot.min(self.tabs.len());
+        if slot == from_index || slot == from_index + 1 {
+            None
+        } else {
+            Some(slot)
+        }
+    }
+
+    /// Moves `tab_id` into visual insertion slot `insert_slot` (`0..=self.tabs.len()`).
+    /// Returns `true` if the tab order changed.
+    pub fn move_tab_to_slot(&mut self, tab_id: u64, insert_slot: usize) -> bool {
+        let Some(slot) = self.effective_drop_slot(tab_id, insert_slot) else {
+            return false;
+        };
+        let Some((from_index, _)) = self.find_by_id(tab_id) else {
+            return false;
+        };
+        let to_index = if slot > from_index { slot - 1 } else { slot };
+        self.move_tab(from_index, to_index)
+    }
+
     /// Checks every open file-backed tab against disk:
     /// - Clean tab with changed bytes -> auto-reloads cleanly (undoable via Ctrl+Z)
     /// - Dirty tab with changed bytes -> sets `ExternalChange::ModifiedOnDisk`
