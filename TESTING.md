@@ -180,7 +180,8 @@ cargo test
 
 ### 2.14 Unit Tests & On-Demand Performance Benchmark
 
-- **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`):**
+- **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`, `src/ui/icon.rs`):**
+  - `embedded_app_icons_decode_cleanly` & `platform_icon_containers_and_metadata_are_valid` — validates embedded `mark-128.png` RGBA/BGRA decoding & clean corner alpha, multi-size `mark.ico` and Apple `mark.icns` container headers, `com.soccasys.mark.desktop`, and `Info.plist`.
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.
   - `dialog_starting_dir_prefers_active_file_parent_and_resolves_relative_paths` — verifies Open / Save As / PDF export starting-directory resolution for absolute paths, bare relative CLI filenames, nested relative paths, and untitled tabs.
   - `scrollbar_hidden_when_content_fits_viewport` & `scrollbar_geometry_and_drag_mapping_are_accurate` — verifies scrollbar visibility, thumb clamping, and drag-to-scroll mapping.

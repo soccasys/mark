@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Mark
+GenericName=Markdown Editor
+Comment=A fast, minimalist WYSIWYG Markdown and LaTeX editor
+Exec=mark %F
+Icon=com.soccasys.mark
+Terminal=false
+Categories=Office;TextEditor;Utility;
+Keywords=markdown;latex;editor;math;mermaid;wysiwyg;
+MimeType=text/markdown;text/x-markdown;
+StartupNotify=true
+StartupWMClass=com.soccasys.mark

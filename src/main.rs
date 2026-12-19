@@ -28,7 +28,10 @@ use mark::export::{
 };
 use mark::lint::lint_markdown_files;
 use mark::ui::workspace::Quit;
-use mark::ui::{MarkWorkspace, bind_keys, load_bundled_fonts};
+use mark::ui::{
+    APP_ID, APP_NAME, MarkWorkspace, apply_macos_dock_icon, bind_keys, load_bundled_fonts,
+    window_icon_rgba,
+};
 
 const WELCOME_MARKDOWN: &str = include_str!("../samples/welcome.md");
 
@@ -579,6 +582,8 @@ fn main() {
     let open_failed_cb = Arc::clone(&open_failed);
 
     app.run(move |cx: &mut App| {
+        cx.set_app_identity(APP_ID, APP_NAME);
+        apply_macos_dock_icon();
         load_bundled_fonts(cx);
         bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -616,6 +621,8 @@ fn main() {
                     appears_transparent: true,
                     traffic_light_position,
                 }),
+                app_id: Some(APP_ID.to_string()),
+                icon: window_icon_rgba(),
                 window_decorations,
                 window_background,
                 ..Default::default()

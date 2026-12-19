@@ -54,7 +54,12 @@ cargo build --release
 
 # Or install `mark` directly onto your PATH (~/.cargo/bin/mark)
 cargo install --path .
+
+# Optional (Linux): install desktop entry & hicolor icons for Wayland/X11 docks and app launchers
+./assets/linux/install-linux.sh
 ```
+
+On macOS release archives, drag `Mark.app` into `/Applications` (a `mark` CLI symlink to `Mark.app/Contents/MacOS/mark` is also included). On Windows, the Mark application icon is embedded directly into `mark.exe`.
 
 If you prefer to run from a source checkout without installing, replace `mark` in any example below with `cargo run --` (for example, `cargo run -- --help` or `cargo run -- samples/welcome.md`).
 
@@ -246,10 +251,14 @@ All keys are optional and accept either `snake_case` or `kebab-case` (unknown ke
 mark/
 ├── assets/
 │   ├── fonts/             # Bundled Open Sans & JetBrains Mono TTFs + OFL-1.1 text
+│   ├── icons/             # Cross-platform app icons (PNGs, multi-size .ico + .rc, Apple .icns)
+│   ├── linux/             # Freedesktop com.soccasys.mark.desktop & user-local install-linux.sh
+│   ├── macos/             # Mark.app Info.plist template
 │   └── screenshot.png     # Editor screenshot used in README.md
+├── build.rs               # Embeds Windows icon resource (ID 1) on Windows targets
 ├── samples/               # Built-in Markdown + LaTeX (welcome.md) & Mermaid (diagrams.md) showcases
 ├── src/
-│   ├── main.rs            # Application bootstrap, font registration, window setup, CLI (--help, --version, --check, --export-pdf, --export-docx, --export-docx-template)
+│   ├── main.rs            # Application bootstrap, app identity/icon, font registration, window setup, CLI
 │   ├── lib.rs             # Library root
 │   ├── lint.rs            # Headless Markdown syntax, front-matter/template & link/anchor/image validator (--check / --lint)
 │   ├── diagram/           # Pure-Rust Mermaid (merman) -> SVG -> HiDPI RGBA renderer & LRU cache
@@ -257,7 +266,7 @@ mark/
 │   ├── export/            # Pure-Rust PDF (Typst) & Word DOCX (OOXML, Office Math, .docx/.dotx corporate templates) exporters
 │   ├── markdown/          # pulldown-cmark parser, link/anchor resolver, contextual-reveal projection, syntect highlighting
 │   ├── math/              # MiTeX + Typst pure-Rust math rasterizer and LRU cache
-│   └── ui/                # GPUI custom editor Element, workspace View, MarkText themes, fonts
+│   └── ui/                # GPUI custom editor Element, workspace View, app icon loader, MarkText themes, fonts
 └── tests/                 # Integration tests & on-demand large-document perf benchmark
 ```
 

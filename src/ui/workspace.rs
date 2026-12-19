@@ -8,8 +8,8 @@ use gpui::{
     EntityInputHandler, ExternalPaths, FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla,
     KeyBinding, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, ResizeEdge, ScrollDelta, ScrollEvent, SharedString, Size, Task, UTF16Selection,
-    Window, WindowControlArea, actions, canvas, div, point, prelude::*, px, rgb, transparent_black,
-    white,
+    Window, WindowControlArea, actions, canvas, div, img, point, prelude::*, px, rgb,
+    transparent_black, white,
 };
 
 use crate::diagram::{MermaidCache, MermaidCacheKey};
@@ -34,6 +34,7 @@ use super::editor_element::{
     GpuiMathImage, LayoutSnapshot, MarkdownEditorElement, TableAction,
 };
 use super::fonts::{MONO_FONT, PROSE_FONT};
+use super::icon::titlebar_icon_image;
 use super::theme::{Theme, ThemeMode};
 
 actions!(
@@ -3876,8 +3877,16 @@ impl Render for MarkWorkspace {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_2()
-                        .child(div().size(px(10.0)).rounded(px(3.0)).bg(theme.accent))
+                        .gap_1p5()
+                        .child(if let Some(icon) = titlebar_icon_image() {
+                            img(icon).size(px(18.0)).into_any_element()
+                        } else {
+                            div()
+                                .size(px(10.0))
+                                .rounded(px(3.0))
+                                .bg(theme.accent)
+                                .into_any_element()
+                        })
                         .child(
                             div()
                                 .text_size(px(12.5))
