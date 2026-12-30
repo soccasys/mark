@@ -20,6 +20,7 @@ Designed to feel clean and typographically polished like MarkText—without Elec
 - **Native Vector PDF (`typst-pdf`) & Word DOCX Export + Corporate Templates + YAML Front-Matter:** Export any Markdown + LaTeX + Mermaid document directly to a crisp, searchable PDF or a standards-compliant Microsoft Word `.docx` file with zero external tools—supporting native editable Office Math (OMML) equations (with automatic or opt-in high-DPI image mode), dual-embedded vector SVG + PNG Mermaid diagrams and local `.svg`/raster images, tables, syntax-highlighted code blocks, footnotes, corporate `.docx`/`.dotx` reference templates (`--template` / `--reference-doc`, `--export-docx-template`, or `docx_template:` in front-matter), and YAML front-matter (`--- ... ---`) for headers/footers, page numbers, cover/title blocks, section numbering, paper size, margins, font size, and Table of Contents (`Export ▾` toolbar menu, `Ctrl+Shift+E` / `Ctrl+Alt+E` / `Ctrl+Alt+Shift+E`, or headless CLI `mark --export-pdf` / `mark --export-docx [--template FILE] [--math-images]`).
 - **Drag-and-Drop Files & Images:** Drop one or more `.md` / `.txt` files anywhere onto the Mark window to open them in tabs (or drop local `.png`/`.jpg`/`.gif`/`.webp` images to insert `![alt](path)` at the cursor).
 - **External Disk-Change Monitoring:** Automatically reloads clean tabs when modified externally (preserving scroll and recording an undoable transaction as a safety net), shows an inline **Reload from Disk / Keep Mine** conflict banner when a dirty tab changes on disk, and keeps deleted files safely in memory with a **Save / Dismiss** banner.
+- **Git Revision Gutter & Change Navigation:** For tracked files inside a Git repository, displays clean left-margin revision bars (green for added, blue for modified, subtle red tick for deletions) live against `HEAD`—with nothing shown for untracked/new files—paired with `F7` / `Shift+F7` (and a quiet status-bar pill) to jump hunk-to-hunk, plus a passive previous-content preview card when hovering a modified bar or deletion tick.
 - **MarkText-Inspired Typography, Tabs & Smooth Scrolling:** Bundled **Open Sans** and **JetBrains Mono**, centered reading measure (`780px`), Light ("Paper") and Dark ("Graphite") themes, multi-document tabs with drag-and-drop reordering and safe unsaved-close prompts, viewport-virtualized scrolling with an interactive vertical scrollbar featuring VS Code-style red error / amber warning overview markers (click-to-jump, clickable status-bar counter, `F8`/`Shift+F8`), zoom controls, and a scrollable Outline sidebar toggled right from the top-left of the editor viewport.
 
 ## Quick Start
@@ -191,6 +192,7 @@ Use `Ctrl` on Linux/Windows and `Cmd` on macOS:
 | `Enter` / `Shift+Enter` | New paragraph (`\n\n`) or continue list/quote / CommonMark hard line break (`\\\n`) |
 | `Tab` / `Shift+Tab` | Indent / Outdent |
 | `Ctrl+F` / `F3` / `Shift+F3` / `Esc` | Find / Next / Previous / Close Find |
+| `F7` / `Shift+F7` | Jump to Next / Previous Uncommitted Git Change |
 | `F8` / `Shift+F8` | Jump to Next / Previous Error or Warning |
 | `Ctrl+\` | Toggle Outline Sidebar |
 | `Ctrl+Shift+D` | Toggle Light / Dark Theme |
@@ -260,6 +262,7 @@ mark/
 ├── src/
 │   ├── main.rs            # Application bootstrap, app identity/icon, font registration, window setup, CLI
 │   ├── lib.rs             # Library root
+│   ├── git.rs             # Lightweight `git show HEAD` loader, pure-Rust Myers line diff, and gutter preview helpers
 │   ├── lint.rs            # Headless Markdown syntax, front-matter/template & link/anchor/image validator (--check / --lint)
 │   ├── diagram/           # Pure-Rust Mermaid (merman) -> SVG -> HiDPI RGBA renderer & LRU cache
 │   ├── editor/            # Rope buffer, selection, transaction undo/redo, tabs, editing commands

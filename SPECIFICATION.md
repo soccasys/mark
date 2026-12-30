@@ -67,6 +67,7 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 - **FR-30:** External file-change detection: monitors open file-backed tabs on window activation and via a lightweight periodic metadata poll; auto-reloads clean tabs (as a single undoable transaction), surfaces an inline **Reload from Disk / Keep Mine** banner on dirty conflicts, and preserves deleted files in memory with a **Save / Dismiss** banner.
 - **FR-31:** OS file drag-and-drop (`gpui::ExternalPaths`): dragging Markdown/text files onto the window highlights the drop target and opens them in tabs (avoiding duplicates & reusing pristine untitled tabs); dragging local images inserts Markdown image links at the cursor.
 - **FR-32:** Interactive vertical scrollbar on the editor viewport (auto-hidden when content fits, smooth thumb drag & track click-to-jump without sticky drag, plus VS Code-style red error and amber warning overview markers driven by debounced off-thread document diagnostics with click-to-jump, clickable status-bar diagnostic badge, and `F8` / `Shift+F8` next/previous problem navigation) and vertically scrollable Outline sidebar toggled from the top-left corner of the editor viewport.
+- **FR-33:** Lightweight Git revision gutter for tracked files inside a Git repository: displays uncommitted changes against `HEAD` in the left margin outside the reading column (green vertical bar for added blocks, blue vertical bar for modified blocks, small red tick for deletions; nothing shown for untracked/new or non-repository files), updates live as you edit and refreshes automatically after external commits/reloads, supports hunk-to-hunk navigation (`F7` / `Shift+F7` and a status-bar change counter pill with `↑`/`↓` controls), and shows a passive, bounded previous-content (`HEAD`) preview card when hovering a modified bar or deletion tick without interrupting normal text editing.
 
 ---
 
@@ -75,14 +76,14 @@ Writing technical notes, papers, and documentation in Markdown often forces an a
 - **Responsiveness:** Viewport-virtualized layout, content-addressed code highlighting, and a 4,096-entry true-LRU math cache keep scrolling smooth (60–120 FPS) even on 1,000+ line math-heavy technical documents.
 - **HiDPI Crispness:** Text (via GPUI's GPU glyph atlas), LaTeX math, and Mermaid diagrams (rasterized at `window.scale_factor()`) must remain sharp on 1x, 1.5x, and 2x displays.
 - **Portability:** Pure-Rust core with bundled fonts, cross-platform application icons (`com.soccasys.mark` across Linux X11/Wayland `.desktop`, macOS `Mark.app` + runtime Dock icon, and Windows embedded `.ico`), and GPUI's native backends (Linux Wayland & X11, macOS Metal with native traffic lights, Windows Direct3D 11 with Snap Layouts).
-- **Testability:** Core editing, undo/redo, Markdown parsing/projection, LaTeX rendering, Mermaid rendering, PDF & DOCX export, and external-change detection run headlessly in `cargo test`.
+- **Testability:** Core editing, undo/redo, Markdown parsing/projection, LaTeX rendering, Mermaid rendering, PDF & DOCX export, external-change detection, and Git diff/gutter classification run headlessly in `cargo test`.
 
 ---
 
 ## 5. Explicit Non-Goals (Keeping It Simple)
 
 To keep Mark focused and maintainable, the following are deliberately out of scope:
-- Full IDE project explorer, git integration, or plugin scripting engine.
+- Full IDE project explorer, full Git client/staging UI, or plugin scripting engine.
 - Real-time collaborative editing (CRDTs) or cloud sync.
 - Arbitrary HTML/CSS embedding or raw LaTeX document preambles (`\usepackage{...}`).
 - Rich-text DOM serialization that rewrites or reformats untouched Markdown.

@@ -16,6 +16,7 @@ use smallvec::SmallVec;
 use crate::diagram::{
     DiagramDiagnostic, MermaidCache, MermaidCacheKey, MermaidRenderOptions, RenderedDiagram,
 };
+use crate::git::{GitChangeKind, GitDiffHunk};
 use crate::lint::{LintDiagnostic, LintSeverity};
 use crate::markdown::{
     InlineStyle, ProjectedLine, ProseSourceLine, SyntaxHighlighter, TableAlignment, TableRow,
@@ -318,7 +319,109 @@ pub enum TableAction {
     DeleteTable,
 }
 
-/// Interactive hitbox for checkboxes, collapsed display math, tables, table toolbar buttons, or links.
+/// Hover target for an uncommitted Git gutter marker (bar or deletion tick) that carries
+/// previous committed `HEAD` content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoveredGitGutter {
+    pub kind: GitChangeKind,
+    pub hunk_indices: SmallVec<[usize; 2]>,
+    pub bounds: Bounds<Pixels>,
+}
+
+impl HoveredGitGutter {
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.hunk_indices == other.hunk_indices
+    }
+}
+
+/// Classification of Git revision indicators to paint for one `VisualBlock`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockGitGutter {
+    /// Vertical bar along this block (`Added` or `Modified`), if any.
+    pub bar_kind: Option<GitChangeKind>,
+    /// Indices into `git_hunks` contributing previous `HEAD` content for this block's bar.
+    pub bar_preview_hunks: SmallVec<[usize; 2]>,
+    /// Indices into `git_hunks` for pure `Deleted` hunks anchored at the top of this block.
+    pub top_delete_hunks: SmallVec<[usize; 2]>,
+    /// Indices into `git_hunks` for pure `Deleted` hunks anchored at the bottom of the last block.
+    pub bottom_delete_hunks: SmallVec<[usize; 2]>,
+}
+
+/// Maps sorted uncommitted `hunks` onto the Git gutter indicators for `blocks[block_idx]`.
+pub fn classify_block_git_gutter(
+    blocks: &[VisualBlock],
+    block_idx: usize,
+    hunks: &[GitDiffHunk],
+) -> BlockGitGutter {
+    let mut out = BlockGitGutter::default();
+    if hunks.is_empty() || block_idx >= blocks.len() {
+        return out;
+    }
+
+    let block = &blocks[block_idx];
+    let is_blank = matches!(block.kind, VisualBlockKind::BlankLine);
+    let is_last = block_idx + 1 == blocks.len();
+
+    let start_h = hunks.partition_point(|h| h.new_lines.end < block.line_range.start);
+    for (offset, hunk) in hunks[start_h..].iter().enumerate() {
+        let h_idx = start_h + offset;
+        if hunk.new_lines.start >= block.line_range.end
+            && !(is_last && hunk.kind == GitChangeKind::Deleted)
+        {
+            break;
+        }
+
+        match hunk.kind {
+            GitChangeKind::Deleted => {
+                let anchor = hunk.new_lines.start;
+                if anchor == block.line_range.start {
+                    out.top_delete_hunks.push(h_idx);
+                } else if anchor > block.line_range.start && anchor < block.line_range.end {
+                    // Deletion inside a multi-line block (reflowed paragraph, code block, table).
+                    out.bar_kind = Some(GitChangeKind::Modified);
+                    if !hunk.old_lines.is_empty() {
+                        out.bar_preview_hunks.push(h_idx);
+                    }
+                } else if is_last && anchor >= block.line_range.end {
+                    out.bottom_delete_hunks.push(h_idx);
+                }
+            }
+            GitChangeKind::Added | GitChangeKind::Modified => {
+                if !(hunk.new_lines.start < block.line_range.end
+                    && hunk.new_lines.end > block.line_range.start)
+                {
+                    continue;
+                }
+                if is_blank {
+                    // Avoid extending bars into leading/trailing blank lines around an edited block;
+                    // only mark a blank line if the hunk touches blank lines exclusively.
+                    let start_b = blocks.partition_point(|b| b.line_range.end <= hunk.new_lines.start);
+                    let hunk_has_non_blank = blocks[start_b..]
+                        .iter()
+                        .take_while(|b| b.line_range.start < hunk.new_lines.end)
+                        .any(|b| !matches!(b.kind, VisualBlockKind::BlankLine));
+                    if hunk_has_non_blank {
+                        continue;
+                    }
+                }
+                out.bar_kind = Some(match (out.bar_kind, hunk.kind) {
+                    (Some(GitChangeKind::Modified), _) | (_, GitChangeKind::Modified) => {
+                        GitChangeKind::Modified
+                    }
+                    _ => GitChangeKind::Added,
+                });
+                if !hunk.old_lines.is_empty() {
+                    out.bar_preview_hunks.push(h_idx);
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Interactive hitbox for checkboxes, collapsed display math, tables, table toolbar buttons, links,
+/// or Git revision gutter markers.
 #[derive(Clone)]
 pub enum HitRegion {
     Checkbox {
@@ -336,6 +439,11 @@ pub enum HitRegion {
     TableAction {
         bounds: Bounds<Pixels>,
         action: TableAction,
+    },
+    GitGutter {
+        bounds: Bounds<Pixels>,
+        kind: GitChangeKind,
+        hunk_indices: SmallVec<[usize; 2]>,
     },
 }
 
@@ -598,6 +706,25 @@ impl LayoutSnapshot {
                 && bounds.contains(&pos)
             {
                 return Some(*action);
+            }
+        }
+        None
+    }
+
+    pub fn git_gutter_at(&self, pos: Point<Pixels>) -> Option<HoveredGitGutter> {
+        for region in &self.hit_regions {
+            if let HitRegion::GitGutter {
+                bounds,
+                kind,
+                hunk_indices,
+            } = region
+                && bounds.contains(&pos)
+            {
+                return Some(HoveredGitGutter {
+                    kind: *kind,
+                    hunk_indices: hunk_indices.clone(),
+                    bounds: *bounds,
+                });
             }
         }
         None
@@ -889,6 +1016,8 @@ impl Element for MarkdownEditorElement {
 
             let parsed_ref = &tab.parsed;
             let buffer = &tab.editor.buffer;
+            let git_hunks = &tab.git_hunks;
+            let hovered_git_gutter = ws.hovered_git_gutter.as_ref();
             let local_image_cache = &mut tab.local_image_cache;
             let height_cache = &mut tab.block_height_cache;
 
@@ -3503,6 +3632,103 @@ impl Element for MarkdownEditorElement {
                         }
 
                         cursor_y += 8.0;
+                    }
+                }
+
+                // Paint Git revision gutter markers (added/modified vertical bars + red deletion ticks)
+                // cleanly in the left margin outside `content_left`.
+                if !git_hunks.is_empty() {
+                    let gutter = classify_block_git_gutter(&parsed_ref.blocks, block_idx, git_hunks);
+                    let bar_center_x = (content_left - 14.0).max(f32::from(bounds.left()) + 6.0);
+                    let block_screen_top = viewport_top + block_start_y - scroll_y;
+                    let block_screen_bottom = viewport_top + cursor_y - scroll_y;
+                    let has_top_delete = !gutter.top_delete_hunks.is_empty();
+
+                    // Push top deletion tick before the vertical bar so its hit strip takes priority
+                    // when a block has both a deletion immediately above it and edits inside it.
+                    for (tick_y, del_hunks) in [
+                        (block_screen_top, gutter.top_delete_hunks),
+                        (block_screen_bottom - 2.0, gutter.bottom_delete_hunks),
+                    ] {
+                        if del_hunks.is_empty() {
+                            continue;
+                        }
+                        let is_hovered = hovered_git_gutter.is_some_and(|hg| {
+                            hg.kind == GitChangeKind::Deleted && hg.hunk_indices == del_hunks
+                        });
+                        let tick_w = if is_hovered { 10.0 } else { 8.0 };
+                        let tick_h = if is_hovered { 4.0 } else { 3.0 };
+                        let color = if is_hovered {
+                            theme.git_deleted
+                        } else {
+                            theme.git_deleted.opacity(0.85)
+                        };
+                        let tick_bounds = Bounds {
+                            origin: point(px(bar_center_x - 1.5), px(tick_y - tick_h * 0.5)),
+                            size: size(px(tick_w), px(tick_h)),
+                        };
+                        background_items.push(PaintItem::Quad(quad(
+                            tick_bounds,
+                            Corners::all(px(tick_h * 0.5)),
+                            color,
+                            Edges::default(),
+                            rgba(0x00000000),
+                            BorderStyle::default(),
+                        )));
+                        let hit_bounds = Bounds {
+                            origin: point(px(bar_center_x - 8.0), px(tick_y - 8.0)),
+                            size: size(px(18.0), px(16.0)),
+                        };
+                        snapshot.hit_regions.push(HitRegion::GitGutter {
+                            bounds: hit_bounds,
+                            kind: GitChangeKind::Deleted,
+                            hunk_indices: del_hunks,
+                        });
+                    }
+
+                    if let Some(kind) = gutter.bar_kind {
+                        let top = block_screen_top + if has_top_delete { 7.0 } else { 2.0 };
+                        let bottom = (block_screen_bottom - 4.0).max(top + 8.0);
+                        let h = bottom - top;
+                        let has_preview = !gutter.bar_preview_hunks.is_empty();
+                        let is_hovered = has_preview
+                            && hovered_git_gutter.is_some_and(|hg| {
+                                hg.kind == kind && hg.hunk_indices == gutter.bar_preview_hunks
+                            });
+                        let bar_w = if is_hovered { 4.0 } else { 3.0 };
+                        let base_color = match kind {
+                            GitChangeKind::Added => theme.git_added,
+                            GitChangeKind::Modified => theme.git_modified,
+                            GitChangeKind::Deleted => theme.git_deleted,
+                        };
+                        let color = if is_hovered {
+                            base_color
+                        } else {
+                            base_color.opacity(0.78)
+                        };
+                        let bar_bounds = Bounds {
+                            origin: point(px(bar_center_x - bar_w * 0.5), px(top)),
+                            size: size(px(bar_w), px(h)),
+                        };
+                        background_items.push(PaintItem::Quad(quad(
+                            bar_bounds,
+                            Corners::all(px(bar_w * 0.5)),
+                            color,
+                            Edges::default(),
+                            rgba(0x00000000),
+                            BorderStyle::default(),
+                        )));
+                        if has_preview {
+                            let hit_bounds = Bounds {
+                                origin: point(px(bar_center_x - 8.0), px(top - 2.0)),
+                                size: size(px(16.0), px(h + 4.0)),
+                            };
+                            snapshot.hit_regions.push(HitRegion::GitGutter {
+                                bounds: hit_bounds,
+                                kind,
+                                hunk_indices: gutter.bar_preview_hunks,
+                            });
+                        }
                     }
                 }
 

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -20,6 +21,7 @@ use crate::export::{
     DocxExportOptions, DocxMathMode, PdfExportOptions, export_markdown_to_docx_file,
     export_markdown_to_pdf_file,
 };
+use crate::git::{GitChangeKind, diff_lines, format_previous_preview, load_git_head_text};
 use crate::lint::{LintSeverity, lint_markdown_str};
 use crate::markdown::{
     InlineKind, ResolvedLink, TableAlignment, TableEdit, TableGrid, TableLocation, TableNavOutcome,
@@ -31,7 +33,7 @@ use crate::markdown::{
 use crate::math::{MathCache, MathCacheKey, MathEngine, MathRenderOptions};
 
 use super::editor_element::{
-    GpuiMathImage, LayoutSnapshot, MarkdownEditorElement, TableAction,
+    GpuiMathImage, HoveredGitGutter, LayoutSnapshot, MarkdownEditorElement, TableAction,
 };
 use super::fonts::{MONO_FONT, PROSE_FONT};
 use super::icon::titlebar_icon_image;
@@ -125,6 +127,8 @@ actions!(
         FindPrev,
         NextDiagnostic,
         PrevDiagnostic,
+        NextGitChange,
+        PrevGitChange,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -258,6 +262,8 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("f"), ToggleFind, None),
         KeyBinding::new("f3", FindNext, None),
         KeyBinding::new("shift-f3", FindPrev, None),
+        KeyBinding::new("f7", NextGitChange, None),
+        KeyBinding::new("shift-f7", PrevGitChange, None),
         KeyBinding::new("f8", NextDiagnostic, None),
         KeyBinding::new("shift-f8", PrevDiagnostic, None),
         KeyBinding::new(primary!("="), ZoomIn, None),
@@ -448,6 +454,8 @@ pub struct MarkWorkspace {
     pub table_source_mode: bool,
     /// Table toolbar button currently hovered by the pointer.
     pub hovered_table_action: Option<TableAction>,
+    /// Git revision gutter marker currently hovered by the pointer (for passive previous-content preview).
+    pub hovered_git_gutter: Option<HoveredGitGutter>,
     last_mouse_position: Option<Point<Pixels>>,
     link_modifier_held: bool,
     /// Deferred target byte offset to scroll into view on the next `prepaint` (e.g. after
@@ -465,6 +473,10 @@ pub struct MarkWorkspace {
     pub status_message: Option<StatusMessage>,
     /// Active debounced background diagnostic lint task (dropped/cancelled on new edits).
     diagnostics_task: Option<Task<()>>,
+    /// Active background task fetching committed `HEAD` text via `git show`.
+    git_head_task: Option<Task<()>>,
+    /// Active debounced background task diffing the live buffer against cached `HEAD` text.
+    git_diff_task: Option<Task<()>>,
 }
 
 impl MarkWorkspace {
@@ -486,6 +498,7 @@ impl MarkWorkspace {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.poll_external_changes(cx);
+                this.schedule_git_refresh(cx);
             }
         })
         .detach();
@@ -523,6 +536,7 @@ impl MarkWorkspace {
             hovered_link: None,
             table_source_mode: false,
             hovered_table_action: None,
+            hovered_git_gutter: None,
             last_mouse_position: None,
             link_modifier_held: false,
             pending_jump_byte: None,
@@ -536,8 +550,11 @@ impl MarkWorkspace {
             ui_mermaid_images: HashMap::new(),
             status_message: None,
             diagnostics_task: None,
+            git_head_task: None,
+            git_diff_task: None,
         };
         ws.schedule_diagnostics(true, cx);
+        ws.schedule_git_refresh(cx);
         ws
     }
 
@@ -582,6 +599,129 @@ impl MarkWorkspace {
         self.diagnostics_task = Some(task);
     }
 
+    /// Fetches the committed `HEAD` text of the active tab off the UI thread via `git show`
+    /// and updates its uncommitted diff hunks. Silently clears Git indicators for untitled,
+    /// untracked/new, or non-repository files.
+    fn schedule_git_refresh(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tabs.active_mut();
+        let tab_id = tab.id;
+        let Some(file_path) = tab.editor.file_path.clone() else {
+            let had_hunks = !tab.git_hunks.is_empty();
+            tab.git_head_text = None;
+            tab.git_hunks.clear();
+            tab.git_diff_version = None;
+            if had_hunks {
+                self.hovered_git_gutter = None;
+                cx.notify();
+            }
+            return;
+        };
+        let version = tab.editor.buffer.version();
+        let text = tab.editor.buffer.text();
+
+        let task = cx.spawn(async move |this, cx| {
+            let path_for_git = file_path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let head = load_git_head_text(&path_for_git)?;
+                    let hunks = diff_lines(&head, &text);
+                    Some((Arc::new(head), hunks))
+                })
+                .await;
+
+            let _ = this.update(cx, |ws, cx| {
+                let mut needs_rediff = false;
+                let active_id = ws.tabs.active().id;
+                if let Some((_, tab)) = ws.tabs.find_by_id_mut(tab_id)
+                    && tab.editor.file_path.as_deref() == Some(file_path.as_path())
+                {
+                    match result {
+                        Some((head, hunks)) => {
+                            let changed = tab.git_head_text.as_deref() != Some(head.as_ref())
+                                || tab.git_hunks != hunks;
+                            tab.git_head_text = Some(head);
+                            if tab.editor.buffer.version() == version {
+                                tab.git_hunks = hunks;
+                                tab.git_diff_version = Some(version);
+                                if changed {
+                                    if tab_id == active_id {
+                                        ws.hovered_git_gutter = None;
+                                    }
+                                    cx.notify();
+                                }
+                            } else {
+                                needs_rediff = tab_id == active_id;
+                            }
+                        }
+                        None => {
+                            let had_state =
+                                tab.git_head_text.is_some() || !tab.git_hunks.is_empty();
+                            tab.git_head_text = None;
+                            tab.git_hunks.clear();
+                            tab.git_diff_version = None;
+                            if had_state {
+                                if tab_id == active_id {
+                                    ws.hovered_git_gutter = None;
+                                }
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
+                if needs_rediff {
+                    ws.schedule_git_diff(true, cx);
+                }
+            });
+        });
+        self.git_head_task = Some(task);
+    }
+
+    /// Re-diffs the active tab's live buffer against its cached `HEAD` text off the UI thread
+    /// (debounced during typing) without spawning `git`.
+    fn schedule_git_diff(&mut self, immediate: bool, cx: &mut Context<Self>) {
+        let tab = self.tabs.active();
+        let Some(head) = tab.git_head_text.clone() else {
+            return;
+        };
+        let tab_id = tab.id;
+        let version = tab.editor.buffer.version();
+        if tab.git_diff_version == Some(version) {
+            return;
+        }
+        let text = tab.editor.buffer.text();
+
+        let task = cx.spawn(async move |this, cx| {
+            if !immediate {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+            }
+            let hunks = cx
+                .background_executor()
+                .spawn(async move { diff_lines(&head, &text) })
+                .await;
+
+            let _ = this.update(cx, |ws, cx| {
+                let active_id = ws.tabs.active().id;
+                if let Some((_, tab)) = ws.tabs.find_by_id_mut(tab_id)
+                    && tab.editor.buffer.version() == version
+                {
+                    let changed = tab.git_hunks != hunks;
+                    tab.git_hunks = hunks;
+                    tab.git_diff_version = Some(version);
+                    if changed {
+                        if tab_id == active_id {
+                            ws.hovered_git_gutter = None;
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        self.git_diff_task = Some(task);
+    }
+
     fn poll_external_changes(&mut self, cx: &mut Context<Self>) {
         let events = self.tabs.poll_disk_changes();
         if events.is_empty() {
@@ -613,6 +753,7 @@ impl MarkWorkspace {
         }
         self.ensure_parsed();
         self.schedule_diagnostics(true, cx);
+        self.schedule_git_refresh(cx);
         cx.notify();
     }
 
@@ -631,6 +772,7 @@ impl MarkWorkspace {
                     .unwrap_or_else(|| "file".to_string());
                 self.ensure_parsed();
                 self.schedule_diagnostics(true, cx);
+                self.schedule_git_refresh(cx);
                 self.status_message =
                     Some(StatusMessage::info(format!("Reloaded {label} from disk")));
                 window.notify_text_input_changed(&self.focus_handle);
@@ -790,9 +932,11 @@ impl MarkWorkspace {
         self.sync_table_source_mode();
         self.status_message = None;
         self.hovered_link = None;
+        self.hovered_git_gutter = None;
         self.preferred_visual_x = None;
         self.ensure_caret_visible();
         self.schedule_diagnostics(false, cx);
+        self.schedule_git_diff(false, cx);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -822,9 +966,11 @@ impl MarkWorkspace {
         self.hovered_link = None;
         self.table_source_mode = false;
         self.hovered_table_action = None;
+        self.hovered_git_gutter = None;
         self.preferred_visual_x = None;
         self.status_message = None;
         self.schedule_diagnostics(true, cx);
+        self.schedule_git_refresh(cx);
         window.focus(&self.focus_handle, cx);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -1720,6 +1866,7 @@ impl MarkWorkspace {
                     if let Some(name) = last_opened {
                         ws.ensure_parsed();
                         ws.schedule_diagnostics(true, cx);
+                        ws.schedule_git_refresh(cx);
                         ws.status_message = Some(StatusMessage::info(format!("Opened {name}")));
                     }
                     cx.notify();
@@ -1734,6 +1881,7 @@ impl MarkWorkspace {
             match self.editor_mut().save_to_file(None) {
                 Ok(p) => {
                     self.tabs.active_mut().refresh_disk_fingerprint();
+                    self.schedule_git_refresh(cx);
                     self.status_message = Some(StatusMessage::info(format!(
                         "Saved {}",
                         p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
@@ -1766,10 +1914,12 @@ impl MarkWorkspace {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = this.update(cx, |ws, cx| {
+                    let mut saved_active = false;
                     if let Some((_, tab)) = ws.tabs.find_by_id_mut(active_id) {
                         match tab.editor.save_to_file(Some(path)) {
                             Ok(p) => {
                                 tab.refresh_disk_fingerprint();
+                                saved_active = ws.tabs.active().id == active_id;
                                 ws.status_message = Some(StatusMessage::info(format!(
                                     "Saved {}",
                                     p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
@@ -1780,6 +1930,9 @@ impl MarkWorkspace {
                                     Some(StatusMessage::error(format!("Save failed: {e}")));
                             }
                         }
+                    }
+                    if saved_active {
+                        ws.schedule_git_refresh(cx);
                     }
                     cx.notify();
                 });
@@ -2020,6 +2173,8 @@ impl MarkWorkspace {
             let head = self.editor().selection.head;
             self.editor_mut().move_to(head, false);
             cx.notify();
+        } else if self.hovered_git_gutter.take().is_some() {
+            cx.notify();
         } else if self.status_message.is_some() {
             self.status_message = None;
             cx.notify();
@@ -2037,6 +2192,7 @@ impl MarkWorkspace {
         window.focus(&self.focus_handle, cx);
         self.show_find_bar = false;
         self.show_pdf_menu = false;
+        self.hovered_git_gutter = None;
 
         // 0. Vertical scrollbar diagnostic marker jump, thumb drag, or track click-to-jump.
         if let Some(sb) = self.layout_snapshot.scrollbar
@@ -2345,7 +2501,8 @@ impl MarkWorkspace {
             self.last_mouse_position = None;
             let cleared_link = self.hovered_link.take().is_some();
             let cleared_table = self.hovered_table_action.take().is_some();
-            if cleared_link || cleared_table {
+            let cleared_git = self.hovered_git_gutter.take().is_some();
+            if cleared_link || cleared_table || cleared_git {
                 cx.notify();
             }
         }
@@ -2407,6 +2564,21 @@ impl MarkWorkspace {
         };
         if next_table_action != self.hovered_table_action {
             self.hovered_table_action = next_table_action;
+            needs_notify = true;
+        }
+
+        let next_git_gutter = if self.scrollbar_drag.is_none() && !self.is_selecting {
+            self.layout_snapshot.git_gutter_at(event.position)
+        } else {
+            None
+        };
+        let git_gutter_changed = match (&self.hovered_git_gutter, &next_git_gutter) {
+            (None, None) => false,
+            (Some(a), Some(b)) => !a.same_target(b),
+            _ => true,
+        };
+        if git_gutter_changed {
+            self.hovered_git_gutter = next_git_gutter;
             needs_notify = true;
         }
 
@@ -2472,6 +2644,7 @@ impl MarkWorkspace {
         let max_scroll = self.layout_snapshot.max_scroll();
         let scroll = &mut self.tabs.active_mut().scroll_y;
         *scroll = (*scroll - delta_y).clamp(0.0, max_scroll);
+        self.hovered_git_gutter = None;
         cx.notify();
     }
 
@@ -2575,6 +2748,53 @@ impl MarkWorkspace {
 
     fn prev_diagnostic(&mut self, _: &PrevDiagnostic, window: &mut Window, cx: &mut Context<Self>) {
         self.step_diagnostic(false, window, cx);
+    }
+
+    fn step_git_change(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let total = self.tabs.active().git_hunks.len();
+        if total == 0 {
+            self.status_message = Some(StatusMessage::info("No uncommitted Git changes"));
+            cx.notify();
+            return;
+        }
+        let cur_line = self
+            .editor()
+            .buffer
+            .byte_to_line(self.editor().selection.head);
+        let Some((idx, hunk)) = self.tabs.active().next_git_hunk_from(cur_line, forward) else {
+            return;
+        };
+        let target_line = hunk
+            .anchor_line()
+            .min(self.editor().buffer.line_count().saturating_sub(1));
+        let kind_label = match hunk.kind {
+            GitChangeKind::Added => "Added".to_string(),
+            GitChangeKind::Modified => "Modified".to_string(),
+            GitChangeKind::Deleted => {
+                let n = hunk.old_lines.len();
+                if n == 1 {
+                    "Deleted 1 line".to_string()
+                } else {
+                    format!("Deleted {n} lines")
+                }
+            }
+        };
+        let target_byte = self.editor().buffer.line_to_byte(target_line);
+        self.hovered_git_gutter = None;
+        self.status_message = Some(StatusMessage::info(format!(
+            "Change {}/{total} ({kind_label} · Ln {})",
+            idx + 1,
+            target_line + 1
+        )));
+        self.jump_to_byte(target_byte, window, cx);
+    }
+
+    fn next_git_change(&mut self, _: &NextGitChange, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_git_change(true, window, cx);
+    }
+
+    fn prev_git_change(&mut self, _: &PrevGitChange, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_git_change(false, window, cx);
     }
 }
 
@@ -3786,6 +4006,64 @@ impl Render for MarkWorkspace {
                 .child(label)
         });
 
+        let git_change_count = self.tabs.active().git_hunks.len();
+        let git_pill = (git_change_count > 0).then(|| {
+            let color = theme.git_modified;
+            let label = if git_change_count == 1 {
+                "± 1 change".to_string()
+            } else {
+                format!("± {git_change_count} changes")
+            };
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(color.opacity(0.10))
+                .border_1()
+                .border_color(color.opacity(0.28))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color)
+                .child(
+                    div()
+                        .px(px(2.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.opacity(0.8))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.step_git_change(true, w, cx)),
+                        )
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .px(px(3.0))
+                        .rounded(px(3.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(color.opacity(0.18)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.step_git_change(false, w, cx)),
+                        )
+                        .child("↑"),
+                )
+                .child(
+                    div()
+                        .px(px(3.0))
+                        .rounded(px(3.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(color.opacity(0.18)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.step_git_change(true, w, cx)),
+                        )
+                        .child("↓"),
+                )
+        });
+
         let status_bar = div()
             .h(px(26.0))
             .w_full()
@@ -3809,6 +4087,7 @@ impl Render for MarkWorkspace {
                         "Ln {ln}, Col {col}   ·   {words} words   ·   {chars} chars   ·   {tab_count} {}",
                         if tab_count == 1 { "tab" } else { "tabs" }
                     ))
+                    .children(git_pill)
                     .children(diag_pill),
             )
             .child(
@@ -3959,6 +4238,127 @@ impl Render for MarkWorkspace {
                 )
         });
 
+        let git_preview_card = self.hovered_git_gutter.as_ref().and_then(|hg| {
+            let tab = self.tabs.active();
+            let mut old_lines: Vec<String> = Vec::new();
+            for &h_idx in &hg.hunk_indices {
+                if let Some(hunk) = tab.git_hunks.get(h_idx) {
+                    old_lines.extend(hunk.old_lines.iter().cloned());
+                }
+            }
+            if old_lines.is_empty() {
+                return None;
+            }
+            let (header, shown, truncated) = format_previous_preview(hg.kind, &old_lines, 10);
+            let vp = self.layout_snapshot.viewport_bounds;
+            let vp_left = f32::from(vp.left());
+            let vp_top = f32::from(vp.top());
+            let vp_w = f32::from(vp.size.width);
+            let vp_h = f32::from(vp.size.height);
+            if vp_w <= 0.0 || vp_h <= 0.0 {
+                return None;
+            }
+
+            let gutter_right = f32::from(hg.bounds.right()) - vp_left;
+            let gutter_top = f32::from(hg.bounds.top()) - vp_top;
+            let gutter_bottom = f32::from(hg.bounds.bottom()) - vp_top;
+            let card_max_w = (vp_w - 32.0).clamp(220.0, 520.0);
+            let card_left = (gutter_right + 8.0).clamp(12.0, (vp_w - card_max_w - 16.0).max(12.0));
+            let est_h =
+                38.0 + shown.len() as f32 * 18.0 + if truncated > 0 { 18.0 } else { 0.0 };
+            let place_above = gutter_top >= est_h + 14.0;
+
+            let accent = match hg.kind {
+                GitChangeKind::Deleted => theme.git_deleted,
+                GitChangeKind::Modified => theme.git_modified,
+                GitChangeKind::Added => theme.git_added,
+            };
+
+            let mut card = div()
+                .absolute()
+                .left(px(card_left))
+                .max_w(px(card_max_w))
+                .rounded(px(6.0))
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border)
+                .overflow_hidden()
+                .shadow(vec![
+                    BoxShadow::new(
+                        px(0.0),
+                        px(3.0),
+                        Hsla {
+                            h: 0.0,
+                            s: 0.0,
+                            l: 0.0,
+                            a: if theme.mode.is_dark() { 0.36 } else { 0.16 },
+                        },
+                    )
+                    .blur_radius(px(10.0)),
+                ]);
+
+            if place_above {
+                card = card.bottom(px((vp_h - gutter_top + 6.0).clamp(8.0, (vp_h - 40.0).max(8.0))));
+            } else {
+                card = card.top(px((gutter_bottom + 6.0).clamp(8.0, (vp_h - 48.0).max(8.0))));
+            }
+
+            let mut body = div()
+                .px(px(10.0))
+                .py(px(7.0))
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .font_family(SharedString::from(MONO_FONT))
+                .text_size(px(11.5))
+                .line_height(px(16.5))
+                .text_color(theme.text);
+
+            for line in shown {
+                let text = if line.is_empty() {
+                    "\u{00A0}".to_string()
+                } else {
+                    line
+                };
+                body = body.child(div().w_full().child(text));
+            }
+            if truncated > 0 {
+                body = body.child(
+                    div()
+                        .pt(px(3.0))
+                        .font_family(SharedString::from(PROSE_FONT))
+                        .text_size(px(11.0))
+                        .text_color(theme.muted)
+                        .child(if truncated == 1 {
+                            "… +1 more line".to_string()
+                        } else {
+                            format!("… +{truncated} more lines")
+                        }),
+                );
+            }
+
+            Some(
+                card.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .bg(accent.opacity(0.09))
+                        .border_b_1()
+                        .border_color(theme.divider)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(accent)
+                        .child(div().size(px(6.0)).rounded(px(3.0)).bg(accent))
+                        .child(header),
+                )
+                .child(body),
+            )
+        });
+
         let workspace_content = div()
             .id("mark-workspace")
             .key_context("MarkEditor")
@@ -4070,6 +4470,8 @@ impl Render for MarkWorkspace {
             .on_action(cx.listener(Self::find_prev))
             .on_action(cx.listener(Self::next_diagnostic))
             .on_action(cx.listener(Self::prev_diagnostic))
+            .on_action(cx.listener(Self::next_git_change))
+            .on_action(cx.listener(Self::prev_git_change))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
@@ -4095,7 +4497,10 @@ impl Render for MarkWorkspace {
                             .flex_1()
                             .h_full()
                             .bg(theme.bg)
-                            .cursor(if self.scrollbar_hovered || self.scrollbar_drag.is_some() {
+                            .cursor(if self.scrollbar_hovered
+                                || self.scrollbar_drag.is_some()
+                                || self.hovered_git_gutter.is_some()
+                            {
                                 CursorStyle::Arrow
                             } else if self.hovered_link.is_some()
                                 || self.hovered_table_action.is_some()
@@ -4160,7 +4565,8 @@ impl Render for MarkWorkspace {
                                         this.toggle_outline(&ToggleOutline, window, cx);
                                     }))
                                     .child("☰"),
-                            ),
+                            )
+                            .children(git_preview_card),
                     ),
             )
             .child(status_bar);

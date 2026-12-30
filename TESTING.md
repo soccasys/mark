@@ -178,9 +178,20 @@ cargo test
 | `unknown_options_exit_with_code_2` | Verifies unknown flags at top level and inside `--check`, `--export-pdf`, and `--export-docx` exit with status `2` and print an `Unknown option:` message with a `--help` hint. |
 | `cli_export_docx_template_and_missing_template_error` | Exercises `mark --export-docx-template`, `mark --export-docx --template`, and verifies `--reference-doc=<missing>` exits non-zero with a clear `DOCX template error`. |
 
-### 2.14 Unit Tests & On-Demand Performance Benchmark
+### 2.14 Git Revision Gutter & Navigation Suite (`tests/git_gutter.rs`)
 
-- **Library unit tests (`src/ui/workspace.rs`, `src/ui/editor_element.rs`, `src/ui/icon.rs`):**
+| Test Case | What It Verifies |
+| :--- | :--- |
+| `untracked_and_non_repo_files_return_no_git_head` | Verifies files outside Git repositories, files in repos with no commits, and newly created untracked files return `None` from `load_git_head_text` so no revision bars are drawn. |
+| `tracked_nested_and_spaced_files_load_head_and_refresh_after_commit` | Exercises a real temporary Git repository with nested paths, filenames containing spaces, and committed CRLF line endings; verifies LF normalization, live unsaved `Modified`/`Added` hunks, and clean reset after committing. |
+| `block_gutter_classification_maps_added_modified_and_deletions_cleanly` | Verifies `classify_block_git_gutter` marks edited blocks as `Modified` with hover preview hunks, upgrades multi-line blocks with interior deletions to `Modified` with preview, marks added blocks as `Added` without dangling bars on leading blank lines. |
+| `deletion_between_blocks_and_at_eof_attach_once` | Verifies pure deletions between unchanged blocks and at EOF (with or without trailing newline) emit exactly one boundary deletion marker. |
+| `tab_git_hunk_navigation_steps_and_wraps` | Verifies `DocumentTab::next_git_hunk_from` steps forward/backward across hunks and wraps cleanly around document boundaries. |
+
+### 2.15 Unit Tests & On-Demand Performance Benchmark
+
+- **Library unit tests (`src/git.rs`, `src/ui/workspace.rs`, `src/ui/editor_element.rs`, `src/ui/icon.rs`):**
+  - `src/git.rs` — verifies pure-Rust Myers line diffing across identical/CRLF documents, additions, deletions (mid-file and EOF), modifications, multi-hunk ordering, hunk navigation wrap-around, and bounded hover-preview formatting.
   - `embedded_app_icons_decode_cleanly` & `platform_icon_containers_and_metadata_are_valid` — validates embedded `mark-128.png` RGBA/BGRA decoding & clean corner alpha, multi-size `mark.ico` and Apple `mark.icns` container headers, `com.soccasys.mark.desktop`, and `Info.plist`.
   - `all_default_key_bindings_parse_cleanly` — validates every GPUI `KeyBinding` string in `default_key_bindings()`.
   - `dialog_starting_dir_prefers_active_file_parent_and_resolves_relative_paths` — verifies Open / Save As / PDF export starting-directory resolution for absolute paths, bare relative CLI filenames, nested relative paths, and untitled tabs.
@@ -224,6 +235,7 @@ Run `cargo run` (opens `samples/welcome.md`) and verify:
 - [ ] **Multi-Tab, Drag-and-Drop & External Changes:** Dropping `.md` files opens tabs; dragging tabs reorders them via a floating preview and accent insertion bar (canceling on `Esc` or drop outside the tab bar); closing a dirty tab prompts inline `Save / Discard / Cancel`; external disk edits auto-reload clean tabs (undoable via `Ctrl+Z`) and prompt on dirty conflicts.
 - [ ] **Reflowed Justified Prose & Visual Navigation:** Multi-line paragraphs, bullet/ordered/task items (including indented continuation text after `$$...$$` display math), and blockquotes reflow soft breaks into justified prose with left-aligned final/sparse lines; `Enter` starts a new paragraph (`\n\n`) in prose; `Shift+Enter` inserts `\\\n` hard breaks; `Up`/`Down`/`Home`/`End` follow visual wrapped rows accurately.
 - [ ] **Smart Links & Native Open Directory:** `Ctrl+Click` on `#section` jumps to that heading; `Ctrl+Click` on a local `.md` link (or `other.md#section`) opens or switches to its tab without losing unsaved edits; broken local links/anchors show a colored status bar error; `Ctrl+O` opens in the active file's directory (or launch CWD for untitled tabs).
+- [ ] **Git Revision Gutter & Hover Preview:** Open a committed `.md` file inside a Git repo; editing a paragraph shows a blue bar in the left margin, adding a paragraph shows a green bar, deleting lines shows a small red tick, and creating an untracked file shows no bars; `F7` / `Shift+F7` and the status-bar change pill step cleanly from change to change; hovering a modified bar or red deletion tick opens a passive `HEAD` previous-content preview card that dismisses immediately when moving off the gutter or typing; running `git commit` externally and Alt-Tabbing back clears the bars.
 - [ ] **Dead Keys / IME:** Typing accented characters (e.g., `é`, `à`, `ü`) works via system IME without corrupting offsets.
 
 ---

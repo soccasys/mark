@@ -46,6 +46,9 @@ pub struct Theme {
     pub table_header_bg: Hsla,
     pub math_error: Hsla,
     pub checkbox_check: Hsla,
+    pub git_added: Hsla,
+    pub git_modified: Hsla,
+    pub git_deleted: Hsla,
 }
 
 impl Theme {
@@ -82,6 +85,9 @@ impl Theme {
             table_header_bg: rgb(0xf3f5f8).into(),
             math_error: rgb(0xdc2626).into(),
             checkbox_check: rgb(0xffffff).into(),
+            git_added: rgb(0x2da44e).into(),
+            git_modified: rgb(0x3b82f6).into(),
+            git_deleted: rgb(0xcf222e).into(),
         }
     }
 
@@ -111,6 +117,9 @@ impl Theme {
             table_header_bg: rgb(0x262a33).into(),
             math_error: rgb(0xf87171).into(),
             checkbox_check: rgb(0x111827).into(),
+            git_added: rgb(0x3fb950).into(),
+            git_modified: rgb(0x58a6ff).into(),
+            git_deleted: rgb(0xf85149).into(),
         }
     }
 

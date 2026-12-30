@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use gpui::RenderImage;
 
+use crate::git::{GitDiffHunk, next_hunk_from};
 use crate::lint::{LintDiagnostic, LintSeverity};
 use crate::markdown::{ParsedDocument, parse_markdown};
 
@@ -131,6 +132,12 @@ pub struct DocumentTab {
     pub diagnostics: Vec<LintDiagnostic>,
     /// Buffer version for which `diagnostics` was most recently computed.
     pub diagnostics_version: Option<u64>,
+    /// Committed `HEAD` text (normalized to `\n`) if this file is tracked in Git.
+    pub git_head_text: Option<Arc<String>>,
+    /// Uncommitted Git diff hunks comparing `git_head_text` against the live buffer.
+    pub git_hunks: Vec<GitDiffHunk>,
+    /// Buffer version for which `git_hunks` was most recently computed.
+    pub git_diff_version: Option<u64>,
 }
 
 impl DocumentTab {
@@ -155,7 +162,20 @@ impl DocumentTab {
             external_change: None,
             diagnostics: Vec::new(),
             diagnostics_version: None,
+            git_head_text: None,
+            git_hunks: Vec::new(),
+            git_diff_version: None,
         }
+    }
+
+    /// Returns `(hunk_index, &GitDiffHunk)` for the next (or previous) uncommitted Git change
+    /// relative to `line_0based`, wrapping around document boundaries.
+    pub fn next_git_hunk_from(
+        &self,
+        line_0based: usize,
+        forward: bool,
+    ) -> Option<(usize, &GitDiffHunk)> {
+        next_hunk_from(&self.git_hunks, line_0based, forward)
     }
 
     /// Returns `(error_count, warning_count)` from the tab's cached diagnostics.
@@ -404,6 +424,9 @@ impl TabManager {
             tab.local_image_cache.clear();
             tab.disk_fingerprint = fp;
             tab.external_change = None;
+            tab.git_head_text = None;
+            tab.git_hunks.clear();
+            tab.git_diff_version = None;
             tab.ensure_parsed();
             self.pending_close_tab_id = None;
             return Ok(self.active_index);
